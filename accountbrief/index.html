@@ -44,11 +44,10 @@
           <span class="dot"></span>
           <span id="sourceLabel">טוען נתונים…</span>
         </button>
-        <label class="btn btn-ghost" id="uploadBtn" title="העלאת קובץ CSV / Excel">
+        <button class="btn btn-ghost" id="importBtn" type="button" title="ייבוא נתוני מכירות, לקוחות ומלאי">
           <svg class="ic" viewBox="0 0 24 24"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
-          <span class="hide-sm">העלאת קובץ</span>
-          <input type="file" id="fileInput" accept=".csv,.xlsx,.xls,.tsv" hidden>
-        </label>
+          <span class="hide-sm">ייבוא נתונים</span>
+        </button>
         <div class="view-toggle" role="tablist" aria-label="תצוגה">
           <button role="tab" class="active" data-view="canvas" id="tabCanvas">קנבס חי</button>
           <button role="tab" data-view="board" id="tabBoard">לוח בקרה <span class="count" id="boardCount">0</span></button>
@@ -152,6 +151,28 @@
     </main>
   </div>
 
+  <!-- Data import wizard -->
+  <div class="modal" id="dataModal" aria-hidden="true">
+    <div class="modal-card wide" role="dialog" aria-labelledby="dataTitle">
+      <div class="drawer-head">
+        <div><div class="eyebrow">ייבוא נתונים · נשמר רק במחשב שלך</div><h3 class="drawer-title" id="dataTitle">הנתונים שלי</h3></div>
+        <button class="icon-btn" data-close aria-label="סגירה"><svg class="ic" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
+      </div>
+      <div class="modal-body">
+        <p class="wiz-intro">טענו את קובץ המכירות מהמערכת שלכם (Excel או CSV). המערכת מזהה לבד את שורת הכותרות, את הקידוד ואת העמודות. בדקו את ההתאמה, תקנו מה שצריך ולחצו על „טעינה ושמירה". הנתונים נשמרים בדפדפן במחשב הזה בלבד ולא נשלחים לשום שרת.</p>
+        <div class="wiz-slots" id="wizSlots"></div>
+        <div class="wiz-summary" id="wizSummary"></div>
+        <div class="modal-actions">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            <button class="btn btn-ghost" type="button" id="wizTemplate">הורדת תבנית Excel</button>
+            <button class="btn btn-ghost" type="button" id="wizGeneric" disabled>שאלות חופשיות על הקובץ בלבד</button>
+          </div>
+          <button class="btn btn-primary" type="button" id="wizLoad" disabled>טעינה ושמירה</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Calendar import modal -->
   <div class="modal" id="importModal" aria-hidden="true">
     <div class="modal-card" role="dialog" aria-labelledby="importTitle">
@@ -221,6 +242,7 @@
   <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
   <script src="js/data.js"></script>
+  <script src="js/importer.js"></script>
   <script src="js/engine.js"></script>
   <script src="js/charts.js"></script>
   <script src="js/app.js"></script>

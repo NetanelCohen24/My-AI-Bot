@@ -658,3 +658,35 @@ label.btn { cursor: pointer; }
   html.print-brief .points-table tr.extra { display: none; }
   html.print-brief .print-header { margin-bottom: 8px; }
 }
+
+/* ---------------- data import wizard ---------------- */
+.modal-card.wide { width: min(940px, 100%); }
+.wiz-intro { margin: 0; font-size: 13px; color: var(--muted); }
+.wiz-slots { display: grid; gap: 12px; }
+.slot { border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; display: grid; gap: 10px; }
+.slot.req { border-color: #D9D6F5; }
+.slot-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.slot-title { font-family: var(--serif); font-size: 17px; font-weight: 600; }
+.slot-title small { font-family: var(--sans); font-size: 11.5px; color: var(--faint); font-weight: 400; margin-inline-start: 6px; }
+.slot-meta { font-size: 12px; color: var(--muted); display: flex; gap: 6px 14px; flex-wrap: wrap; align-items: center; }
+.slot-meta b { color: var(--ink-2); font-weight: 600; }
+.slot-meta select, .map-grid select {
+  border: 1px solid var(--line-2); border-radius: 8px; background: var(--surface); font: inherit; font-size: 12.5px; padding: 4px 8px; color: var(--ink); max-width: 100%;
+}
+.map-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(250px, 1fr)); gap: 8px 14px; }
+.map-row { display: grid; grid-template-columns: 120px minmax(0, 1fr); gap: 8px; align-items: center; font-size: 12.5px; }
+.map-row label { color: var(--ink-2); }
+.map-row label .star { color: var(--terra); }
+.map-row.missing select { border-color: var(--terra); background: var(--terra-soft); }
+.map-row.auto select { border-color: #B7D7C2; }
+.slot-pick { display: inline-flex; }
+.preview-wrap { max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 10px; }
+.preview-wrap table { font-size: 11.5px; }
+.preview-wrap th, .preview-wrap td { padding: 5px 9px; }
+.wiz-summary { font-size: 12.5px; display: grid; gap: 6px; }
+.wiz-summary .ok { color: var(--sage); font-weight: 600; }
+.wiz-summary .err { color: var(--terra); font-weight: 600; }
+.wiz-summary ul { margin: 0; padding-inline-start: 18px; color: var(--muted); }
+.schema-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
+.data-missing { font-size: 12px; color: var(--faint); }
+@media (max-width: 560px) { .map-row { grid-template-columns: 1fr; gap: 3px; } }

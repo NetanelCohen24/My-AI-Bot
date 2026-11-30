@@ -48,25 +48,32 @@
   };
 
   // ------------------------------------------------------------ boot
-  function boot() {
+  async function boot() {
     if (!window.alasql || !window.Chart) {
       $('#stage').innerHTML = '<div class="artifact"><h2 class="insight-headline">לא ניתן לטעון את ספריות העיבוד</h2><p>בדקו את החיבור לרשת ורעננו את הדף.</p></div>';
       return;
     }
     if (window.TQ_EMBED) document.documentElement.classList.add('embed');
-    loadBuiltin();
+    const saved = window.TQImport ? await TQImport.load('dataset') : null;
+    if (saved && saved.sales && saved.sales.length) {
+      try { loadUserData(saved); } catch (e) { console.error(e); loadBuiltin(); }
+    } else loadBuiltin();
     S.board = store.get('ab.board.v1', []);
     $('#boardTitle').textContent = store.get('ab.boardTitle', 'לוח סיכום אנליטי');
     updateBoardCount(false);
     renderStarters();
     bindUI();
     bindCalendar();
-    setMeetings(demoMeetings(), 'פגישות דמו');
+    bindImport();
+    const savedCal = store.get('ab.meetings', null);
+    if (savedCal && savedCal.list && savedCal.list.length) setMeetings(savedCal.list, savedCal.source, true);
+    else setMeetings(demoMeetings(), 'פגישות דמו');
     setInterval(renderMeetings, 60000);
     // opening artifact: the brief for the next meeting on today's calendar
     const now = Date.now();
     const next = CAL.meetings.find((m) => m.customer && m.end > now) || CAL.meetings.find((m) => m.customer);
     if (next) openBrief(next.customer.customer_id, next, { opening: true });
+    else if (S.dataset === 'user') { const top = topCustomers(1)[0]; if (top) openBrief(top.customer_id, null, { opening: true }); }
     $('#question').focus();
   }
 
@@ -79,8 +86,9 @@
     alasql.tables.customers.data = customers;
     E = E || TQEngine.create(alasql);
     E.setGeneric(null);
+    E.setInfo({ isUser: false });
     const meta = E.loadMeta();
-    S.mode = 'builtin'; S.fileName = null;
+    S.mode = 'builtin'; S.fileName = null; S.dataset = 'demo';
     setSource(`FMCG מובנה · ${customers.length} לקוחות · ${meta.rows.toLocaleString('en-US')} שורות מכירה`, false);
     $('#custList').innerHTML = customers.map((c) => `<option value="${c.customer_id} · ${esc(c.customer_name)}"></option>`).join('');
     if (CAL.meetings.length) { CAL.meetings.forEach(enrichMeeting); renderMeetings(); }
@@ -149,9 +157,14 @@
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSchema(); });
 
     // upload + drag & drop
-    $('#fileInput').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) handleFile(f); e.target.value = ''; });
     window.addEventListener('dragover', (e) => { e.preventDefault(); });
-    window.addEventListener('drop', (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) handleFile(f); });
+    window.addEventListener('drop', (e) => {
+      e.preventDefault();
+      const f = e.dataTransfer.files[0];
+      if (!f) return;
+      if (/\.ics$/i.test(f.name)) { const inp = $('#icsInput'); const dt = new DataTransfer(); dt.items.add(f); inp.files = dt.files; inp.dispatchEvent(new Event('change')); return; }
+      openDataModal(f);
+    });
 
     window.addEventListener('afterprint', () => { document.documentElement.classList.remove('print-brief'); $$('.print-img').forEach((img) => img.remove()); $$('.chart-wrap canvas').forEach((c) => { c.style.display = ''; }); });
   }
@@ -236,7 +249,7 @@
     const meta = a.sql
       ? `<span>${esc(VIZ_NAME[vt] || vt)}</span><span class="sep"></span><span>${a.rows.length.toLocaleString('en-US')} שורות</span><span class="sep"></span><bdi>${a.ms != null ? a.ms.toFixed(0) + 'ms' : ''}</bdi>${a.parse && a.parse.merged ? '<span class="sep"></span><span>המשך לשאלה הקודמת</span>' : ''}`
       : '<span>לא זוהה מדד או חיתוך</span>';
-    const lock = a.parse && a.parse.filters && a.parse.filters.customer && S.lock ? `<span class="lock-tag">לקוח #${a.parse.filters.customer[0]}</span>` : '';
+    const lock = a.parse && a.parse.filters && a.parse.filters.customer && S.lock ? `<span class="lock-tag">לקוח <bdi>#${esc(a.parse.filters.customer[0])}</bdi></span>` : '';
     return `<div class="ai-card" data-idx="${idx}"><div class="ai-headline">${a.insight.headline}</div><div class="ai-meta">${lock}${meta}<span class="open-link">בקנבס ${ICON.arrow}</span></div></div>`;
   }
 
@@ -554,64 +567,71 @@
   function openSchema() {
     const body = $('#schemaBody');
     let html = '';
-    if (S.mode === 'builtin') {
-      html += `<div class="schema-note">דאטה-סט מובנה של <b>מוצרי צריכה (FMCG)</b>: 5 רשתות שיווק, 20 סניפים, 8 קטגוריות ו-40 מוצרים, אוקטובר 2024 – ספטמבר 2026. כל הרשתות, המותגים והסניפים בדויים. הנתונים נשמרים בזיכרון הדפדפן בלבד.</div>`;
+    if (S.mode === 'builtin' && S.dataset === 'user') {
+      const I = S.userInfo || {};
+      const has = (b, label) => `<li>${b ? '✓' : '✗'} ${label}</li>`;
+      html += `<div class="schema-note">אלה <b>הנתונים שלך</b>, שנטענו ב-${esc(new Date(I.importedAt).toLocaleString('he-IL', { dateStyle: 'medium', timeStyle: 'short' }))} ונשמרו בדפדפן במחשב הזה בלבד. קבצים: ${Object.entries(I.files || {}).map(([k, f]) => `${TQImport.KIND_LABEL[k]} <b>${esc(f)}</b>`).join(' · ')}.
+        <ul style="margin:8px 0 0;padding-inline-start:18px">${has(I.hasCost, 'עלות או רווח (אחוז רווח גולמי)')}${has(I.hasUnits, 'כמויות')}${has(I.hasChain, 'רשת / קבוצת לקוחות')}${has(I.hasCredit, 'מסגרות אשראי')}${has(I.hasInventory, 'מלאי')}</ul>
+        ${(S.userWarnings || []).length ? `<div style="margin-top:8px">${S.userWarnings.map((w) => esc(w)).join('<br>')}</div>` : ''}</div>
+        <div class="schema-actions"><button class="btn btn-primary" id="reimport" type="button">ייבוא מחדש</button><button class="btn btn-ghost" id="wipeData" type="button">מחיקת הנתונים שלי וחזרה לדמו</button></div>`;
+      ['customers', 'sales', 'inventory'].forEach((t) => {
+        const cols = TQData.schema[t];
+        html += `<div class="schema-table"><div class="schema-table-head"><code>${t}</code><span>${alasql.tables[t].data.length.toLocaleString('en-US')} rows</span></div>${cols.map(([c, ty, d]) => `<div class="schema-col"><code>${c}</code><span class="t">${ty}</span><span class="d">${esc(d)}</span></div>`).join('')}</div>`;
+      });
+    } else if (S.mode === 'builtin') {
+      html += `<div class="schema-note"><b>נתוני דמו.</b> כדי לראות את הלקוחות שלך, לחצו על „ייבוא נתונים" בסרגל העליון.</div><div class="schema-actions"><button class="btn btn-primary" id="reimport" type="button">ייבוא הנתונים שלי</button></div>
+        <div class="schema-note">דאטה-סט מובנה של <b>מוצרי צריכה (FMCG)</b>: 5 רשתות שיווק, 20 סניפים, 8 קטגוריות ו-40 מוצרים, אוקטובר 2024 – ספטמבר 2026. כל הרשתות, המותגים והסניפים בדויים. הנתונים נשמרים בזיכרון הדפדפן בלבד.</div>`;
       Object.entries(TQData.schema).forEach(([t, cols]) => {
         html += `<div class="schema-table"><div class="schema-table-head"><code>${t}</code><span>${alasql.tables[t].data.length.toLocaleString('en-US')} rows</span></div>${cols.map(([c, ty, d]) => `<div class="schema-col"><code>${c}</code><span class="t">${ty}</span><span class="d">${esc(d)}</span></div>`).join('')}</div>`;
       });
     } else {
       const G = E.ctx.generic;
-      html += `<div class="schema-note">הקובץ <b>${esc(S.fileName)}</b> נטען לטבלה <b>uploaded</b>. המערכת מזהה עמודות מספריות, טקסטואליות ותאריכים ומתאימה אליהן את השאלות.</div>
+      html += `<div class="schema-note">הקובץ <b>${esc(S.fileName)}</b> נטען לשאלות חופשיות בטבלה <b>uploaded</b>. תדרוך ללקוח לא זמין במצב הזה. המערכת מזהה עמודות מספריות, טקסטואליות ותאריכים ומתאימה אליהן את השאלות.</div>
         <div class="schema-table"><div class="schema-table-head"><code>uploaded</code><span>${alasql.tables.uploaded.data.length.toLocaleString('en-US')} rows</span></div>${G.columns.map((c) => `<div class="schema-col"><code>${esc(c.name)}</code><span class="t">${c.type.toUpperCase()}</span>${c.type === 'text' ? `<span class="d">${c.card} ערכים ייחודיים${c.values ? ': ' + esc(c.values.slice(0, 4).join(', ')) + (c.card > 4 ? '…' : '') : ''}</span>` : ''}</div>`).join('')}</div>
-        <button class="btn btn-ghost" id="backToBuiltin" type="button">${ICON.db} חזרה לדאטה-סט המובנה</button>`;
+        <button class="btn btn-ghost" id="backToBuiltin" type="button">${ICON.db} חזרה לנתונים הקודמים</button>`;
     }
     html += `<div class="schema-note" style="margin-top:14px">טיפ: אפשר לפתוח את לשונית ה-SQL בכל תשובה, לערוך את השאילתה ולהריץ מחדש — הגרף והתובנה יתעדכנו אוטומטית.</div>`;
     body.innerHTML = html;
+    const re = $('#reimport');
+    if (re) re.addEventListener('click', () => { closeSchema(); openDataModal(); });
+    const wipe = $('#wipeData');
+    if (wipe) wipe.addEventListener('click', () => {
+      if (!wipe.dataset.armed) { wipe.dataset.armed = '1'; wipe.textContent = 'לחצו שוב כדי למחוק'; setTimeout(() => { delete wipe.dataset.armed; wipe.textContent = 'מחיקת הנתונים שלי וחזרה לדמו'; }, 3000); return; }
+      clearUserData();
+    });
     const back = $('#backToBuiltin');
-    if (back) back.addEventListener('click', () => { loadBuiltin(); renderStarters(); closeSchema(); toast('חזרה לדאטה-סט המובנה'); });
+    if (back) back.addEventListener('click', async () => {
+      const saved = await TQImport.load('dataset');
+      if (saved) loadUserData(saved); else { loadBuiltin(); renderStarters(); }
+      closeSchema(); toast(saved ? 'חזרה לנתונים שלך' : 'חזרה לדאטה-סט המובנה');
+    });
     $('#schemaDrawer').classList.add('open');
     $('#schemaDrawer').setAttribute('aria-hidden', 'false');
   }
   function closeSchema() { $('#schemaDrawer').classList.remove('open'); $('#schemaDrawer').setAttribute('aria-hidden', 'true'); }
 
   // ------------------------------------------------------------ upload
-  async function handleFile(file) {
-    if (!window.XLSX) { toast('ספריית הקבצים לא נטענה'); return; }
+  function loadGeneric(raw, fileName) {
     try {
-      let wb;
-      if (/\.(csv|tsv|txt)$/i.test(file.name)) wb = XLSX.read(await file.text(), { type: 'string', cellDates: true, raw: false });
-      else wb = XLSX.read(await file.arrayBuffer(), { type: 'array', cellDates: true });
-      const ws = wb.Sheets[wb.SheetNames[0]];
-      const raw = XLSX.utils.sheet_to_json(ws, { defval: null, raw: true });
-      if (!raw.length) throw new Error('הגיליון הראשון ריק');
+      if (!raw.length) throw new Error('הגיליון ריק');
       const { rows, columns } = profile(raw);
-      const builtinCols = TQData.schema.sales.map((c) => c[0]);
-      if (builtinCols.every((c) => columns.some((x) => x.name === c))) {
-        // same schema as the built-in sales table → full semantic engine
-        alasql('DROP TABLE IF EXISTS sales'); alasql('CREATE TABLE sales'); alasql.tables.sales.data = rows;
-        E.setGeneric(null); E.loadMeta(); S.mode = 'builtin';
-        setSource(`${file.name} · ${rows.length.toLocaleString('en-US')} שורות (מבנה מכירות)`, true);
-        renderStarters();
-      } else {
-        alasql('DROP TABLE IF EXISTS uploaded'); alasql('CREATE TABLE uploaded'); alasql.tables.uploaded.data = rows;
-        E.setGeneric({ table: 'uploaded', columns, fileName: file.name });
-        S.mode = 'generic';
-        setSource(`${file.name} · ${rows.length.toLocaleString('en-US')} שורות · ${columns.length} עמודות`, true);
-        const nums = columns.filter((c) => c.type === 'number'), txt = columns.filter((c) => c.type === 'text' && c.card >= 2 && c.card <= 50), dt = columns.find((c) => c.type === 'date');
-        const st = [];
-        if (nums[0] && txt[0]) st.push(['דירוג', `מה ה${nums[0].name} לפי ${txt[0].name}?`]);
-        if (nums[0] && dt) st.push(['מגמה', `מה המגמה החודשית של ${nums[0].name}?`]);
-        if (nums[0] && txt[1]) st.push(['נתח', `מה נתח ה${nums[0].name} לפי ${txt[1].name}?`]);
-        if (nums[1] && txt[0]) st.push(['ממוצע', `מה ה${nums[1].name} הממוצע לפי ${txt[0].name}?`]);
-        st.push(['סיכום', `כמה רשומות יש בקובץ?`]);
-        renderStarters(st);
-      }
-      S.fileName = file.name;
+      alasql('DROP TABLE IF EXISTS uploaded'); alasql('CREATE TABLE uploaded'); alasql.tables.uploaded.data = rows;
+      E.setGeneric({ table: 'uploaded', columns, fileName });
+      S.mode = 'generic';
+      setLock(null);
+      setSource(`${fileName} · ${rows.length.toLocaleString('en-US')} שורות · ${columns.length} עמודות (שאלות חופשיות)`, true);
+      const nums = columns.filter((c) => c.type === 'number'), txt = columns.filter((c) => c.type === 'text' && c.card >= 2 && c.card <= 50), dt = columns.find((c) => c.type === 'date');
+      const st = [];
+      if (nums[0] && txt[0]) st.push(['דירוג', `מה ה${nums[0].name} לפי ${txt[0].name}?`]);
+      if (nums[0] && dt) st.push(['מגמה', `מה המגמה החודשית של ${nums[0].name}?`]);
+      if (nums[0] && txt[1]) st.push(['נתח', `מה נתח ה${nums[0].name} לפי ${txt[1].name}?`]);
+      st.push(['סיכום', `כמה רשומות יש בקובץ?`]);
+      renderStarters(st);
+      S.fileName = fileName;
       E.ctx.last = null;
       $$('.msg', $('#stream')).forEach((m) => m.remove());
       $('#welcome').hidden = false;
-      toast(`הקובץ ${file.name} נטען · ${rows.length.toLocaleString('en-US')} שורות`);
-      openSchema();
+      toast(`הקובץ ${fileName} נטען לשאלות חופשיות. התדרוך ללקוח זמין רק אחרי „טעינה ושמירה".`);
     } catch (e) {
       console.error(e);
       toast('שגיאה בטעינת הקובץ: ' + e.message);
@@ -673,6 +693,207 @@
     return { rows, columns: columns.map(({ key, ...rest }) => rest) };
   }
 
+  // ============================================================ user data (import wizard + persistence)
+  const W = { parts: { sales: null, customers: null, inventory: null }, timer: null };
+  const SLOT_INFO = {
+    sales: { title: 'קובץ מכירות', note: 'חובה · שורה לכל חשבונית או לקוח-מוצר-חודש', req: true },
+    customers: { title: 'קובץ לקוחות', note: 'רשות · מסגרת אשראי, יתרה, תנאי תשלום' },
+    inventory: { title: 'קובץ מלאי', note: 'רשות · כמות במלאי לכל לקוח ומוצר' }
+  };
+  const headerKey = (kind, headers) => 'ab.map.' + kind + '.' + headers.join('|').slice(0, 300);
+
+  function loadUserData(ds) {
+    const t0 = performance.now();
+    ['sales', 'inventory', 'customers'].forEach((t) => { if (alasql.tables[t]) alasql(`DROP TABLE ${t}`); alasql(`CREATE TABLE ${t}`); });
+    alasql.tables.sales.data = ds.sales;
+    alasql.tables.inventory.data = ds.inventory;
+    alasql.tables.customers.data = ds.customers;
+    E = E || TQEngine.create(alasql);
+    E.setGeneric(null);
+    E.setInfo({ ...ds.info, isUser: true });
+    const meta = E.loadMeta();
+    S.mode = 'builtin'; S.dataset = 'user'; S.userInfo = ds.info; S.userWarnings = ds.warnings || [];
+    S.fileName = ds.info.files.sales;
+    setSource(`הנתונים שלך · ${ds.customers.length.toLocaleString('en-US')} לקוחות · ${meta.rows.toLocaleString('en-US')} שורות`, true);
+    $('#custList').innerHTML = ds.customers.map((c) => `<option value="${esc(c.customer_id)} · ${esc(c.customer_name)}"></option>`).join('');
+    const top = topCustomers(2);
+    renderStarters([
+      ...top.map((c) => ['תדרוך', `פתח תדרוך ללקוח ${c.customer_id}`]),
+      ['לקוחות', 'איזה לקוח הציג את הצמיחה הגבוהה ביותר ברבעון האחרון?'],
+      ['קטגוריות', 'מה ההכנסות לפי קטגוריה?'],
+      ['מגמה', 'מה מגמת ההכנסות החודשית?']
+    ]);
+    if (CAL.meetings.length) {
+      if (/דמו/.test(CAL.source)) setMeetings(demoMeetings(), 'פגישות דמו'); else { CAL.meetings.forEach(enrichMeeting); renderMeetings(); }
+    }
+    console.info(`[AccountBrief] user data ready in ${(performance.now() - t0).toFixed(0)}ms`);
+  }
+
+  function topCustomers(n) {
+    const y = E.ctx.meta.lastYear;
+    return alasql(`SELECT customer_id, customer_name, SUM(revenue) AS r FROM sales WHERE sale_year = ${y} GROUP BY customer_id, customer_name ORDER BY r DESC LIMIT ${n}`);
+  }
+
+  function openDataModal(file) {
+    renderSlots();
+    $('#dataModal').classList.add('open');
+    $('#dataModal').setAttribute('aria-hidden', 'false');
+    if (file) readIntoSlot('sales', file);
+  }
+
+  function renderSlots() {
+    $('#wizSlots').innerHTML = Object.keys(SLOT_INFO).map((kind) => {
+      const info = SLOT_INFO[kind], P = W.parts[kind];
+      const fields = TQImport.FIELDS[kind];
+      let body = '';
+      if (P) {
+        const opts = (sel) => `<option value="">— אין בקובץ —</option>${P.headers.map((h) => `<option value="${esc(h)}" ${h === sel ? 'selected' : ''}>${esc(h)}</option>`).join('')}`;
+        body = `
+          <div class="slot-meta">
+            <span>קובץ: <b>${esc(P.fileName)}</b></span>
+            ${P.sheets.length > 1 ? `<span>גיליון: <select data-sheet="${kind}">${P.sheets.map((sh) => `<option ${sh === P.sheet ? 'selected' : ''}>${esc(sh)}</option>`).join('')}</select></span>` : ''}
+            <span>שורת כותרות: <b>${P.headerRow}</b></span>
+            <span><b>${P.rows.length.toLocaleString('en-US')}</b> שורות</span>
+            ${P.encoding ? `<span>קידוד: <b>${P.encoding}</b></span>` : ''}
+          </div>
+          <div class="map-grid">${fields.map((f) => `<div class="map-row ${f.required && !P.map[f.key] ? 'missing' : P.map[f.key] ? 'auto' : ''}"><label>${esc(f.label)}${f.required ? ' <span class="star">*</span>' : ''}</label><select data-map="${kind}" data-key="${f.key}">${opts(P.map[f.key])}</select></div>`).join('')}</div>
+          ${kind === 'sales' ? '<div class="preview-wrap" id="wizPreview"></div>' : ''}`;
+      }
+      return `<section class="slot ${info.req ? 'req' : ''}">
+        <div class="slot-head">
+          <div class="slot-title">${info.title}<small>${info.note}</small></div>
+          <div style="display:flex;gap:6px">
+            ${P && !info.req ? `<button type="button" class="btn btn-ghost" data-unslot="${kind}">הסרה</button>` : ''}
+            <label class="btn ${P ? 'btn-ghost' : 'btn-primary'} slot-pick">${P ? 'החלפת קובץ' : 'בחירת קובץ'}<input type="file" accept=".xlsx,.xls,.csv,.tsv,.txt" data-slot="${kind}" hidden></label>
+          </div>
+        </div>${body}</section>`;
+    }).join('');
+    $$('#wizSlots [data-slot]').forEach((inp) => inp.addEventListener('change', (e) => { const f = e.target.files[0]; if (f) readIntoSlot(e.target.dataset.slot, f); }));
+    $$('#wizSlots [data-map]').forEach((sel) => sel.addEventListener('change', (e) => {
+      const P = W.parts[e.target.dataset.map];
+      P.map[e.target.dataset.key] = e.target.value || undefined;
+      if (!e.target.value) delete P.map[e.target.dataset.key];
+      store.set(headerKey(e.target.dataset.map, P.headers), P.map);
+      e.target.closest('.map-row').classList.toggle('missing', !e.target.value && TQImport.FIELDS[e.target.dataset.map].find((f) => f.key === e.target.dataset.key).required);
+      e.target.closest('.map-row').classList.toggle('auto', !!e.target.value);
+      validate();
+    }));
+    $$('#wizSlots [data-sheet]').forEach((sel) => sel.addEventListener('change', (e) => { const P = W.parts[e.target.dataset.sheet]; applySheet(e.target.dataset.sheet, P, e.target.value); renderSlots(); }));
+    $$('#wizSlots [data-unslot]').forEach((b) => b.addEventListener('click', () => { W.parts[b.dataset.unslot] = null; renderSlots(); }));
+    validate();
+  }
+
+  function applySheet(kind, P, sheet) {
+    const sh = TQImport.readSheet(P.wb, sheet);
+    Object.assign(P, { sheet, headers: sh.headers, rows: sh.rows, headerRow: sh.headerRow });
+    P.map = store.get(headerKey(kind, sh.headers), null) || TQImport.guessMapping(kind, sh.headers, sh.rows);
+  }
+
+  async function readIntoSlot(kind, file) {
+    try {
+      const { wb, encoding } = await TQImport.readWorkbook(file);
+      const P = { fileName: file.name, wb, encoding, sheets: wb.SheetNames };
+      // pick the first sheet that actually has rows
+      const sheet = wb.SheetNames.find((n) => TQImport.readSheet(wb, n).rows.length) || wb.SheetNames[0];
+      applySheet(kind, P, sheet);
+      if (!P.rows.length) throw new Error('לא נמצאו שורות נתונים בקובץ');
+      W.parts[kind] = P;
+      renderSlots();
+    } catch (e) {
+      console.error(e);
+      toast('לא הצלחתי לקרוא את הקובץ: ' + e.message);
+    }
+  }
+
+  function validate() {
+    clearTimeout(W.timer);
+    W.timer = setTimeout(() => {
+      const sum = $('#wizSummary');
+      const P = W.parts.sales;
+      $('#wizGeneric').disabled = !P;
+      if (!P) { sum.innerHTML = '<span class="data-missing">בחרו קובץ מכירות כדי להתחיל.</span>'; $('#wizLoad').disabled = true; return; }
+      const missing = Object.entries(W.parts).filter(([, v]) => v).flatMap(([kind, v]) =>
+        TQImport.FIELDS[kind].filter((f) => f.required && !v.map[f.key]).map((f) => `${TQImport.KIND_LABEL[kind]}: ${f.label}`));
+      if (missing.length) {
+        sum.innerHTML = `<span class="err">חסרה התאמה לעמודות חובה:</span><ul>${missing.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>`;
+        $('#wizLoad').disabled = true;
+        $('#wizPreview') && ($('#wizPreview').innerHTML = '');
+        return;
+      }
+      try {
+        const ds = TQImport.build(W.parts);
+        W.ds = ds;
+        const prev = ds.sales.slice(0, 6).map((r) => ({ 'קוד לקוח': r.customer_id, 'שם לקוח': r.customer_name, 'חודש': r.sale_month, 'מוצר': r.product, 'קטגוריה': r.category, 'כמות': r.units, 'סכום': r.revenue }));
+        if ($('#wizPreview')) TQCharts.render($('#wizPreview'), { type: 'table' }, prev, { type: 'table', compact: true });
+        const [a, z] = ds.info.months;
+        sum.innerHTML = `<span class="ok">הקובץ נקרא בהצלחה: ${ds.customers.length.toLocaleString('en-US')} לקוחות · ${new Set(ds.sales.map((r) => r.product)).size.toLocaleString('en-US')} מוצרים · ${TQCharts.prettyKey(a)} – ${TQCharts.prettyKey(z)}${ds.inventory.length ? ` · ${ds.inventory.length} שורות מלאי` : ''}</span>${ds.warnings.length ? `<ul>${ds.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
+        $('#wizLoad').disabled = false;
+      } catch (e) {
+        W.ds = null;
+        sum.innerHTML = `<span class="err">${esc(e.message)}</span>`;
+        $('#wizLoad').disabled = true;
+      }
+    }, 120);
+  }
+
+  async function commitImport() {
+    if (!W.ds) return;
+    const ds = W.ds;
+    $('#wizLoad').disabled = true;
+    let saved = true;
+    try { await TQImport.save('dataset', ds); } catch (e) { saved = false; console.error(e); }
+    loadUserData(ds);
+    $('#dataModal').classList.remove('open');
+    $$('.msg', $('#stream')).forEach((m) => m.remove());
+    $('#welcome').hidden = false;
+    E.ctx.last = null;
+    setLock(null);
+    const top = topCustomers(1)[0];
+    if (top) openBrief(top.customer_id, null);
+    toast(saved ? 'הנתונים נטענו ונשמרו במחשב שלך. הם יישארו גם אחרי רענון.' : 'הנתונים נטענו, אבל הדפדפן לא אפשר לשמור אותם. אחרי רענון יהיה צריך לטעון שוב.');
+  }
+
+  async function clearUserData() {
+    await TQImport.clear('dataset');
+    S.dataset = 'demo'; S.userInfo = null;
+    E.setInfo({ isUser: false });
+    loadBuiltin();
+    renderStarters();
+    setMeetings(demoMeetings(), 'פגישות דמו');
+    setLock(null);
+    closeSchema();
+    toast('הנתונים השמורים נמחקו מהמחשב. חזרה לנתוני הדמו.');
+  }
+
+  function downloadTemplate() {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['קוד לקוח', 'שם לקוח', 'רשת', 'עיר', 'סוכן', 'תאריך', 'מק״ט', 'שם מוצר', 'קטגוריה', 'כמות', 'סכום לפני מע״מ', 'עלות'],
+      [1004, 'סופר דוגמה רמת גן', 'רשת דוגמה', 'רמת גן', 'דנה', '15/10/2026', 'A100', 'קפה טורקי 200 גרם', 'שתייה חמה', 24, 432.5, 301]
+    ]), 'מכירות');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['קוד לקוח', 'שם לקוח', 'מסגרת אשראי', 'יתרה פתוחה', 'תנאי תשלום'],
+      [1004, 'סופר דוגמה רמת גן', 150000, 62000, 'שוטף+60']
+    ]), 'לקוחות');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([
+      ['קוד לקוח', 'שם מוצר', 'כמות במלאי', 'תאריך ספירה'],
+      [1004, 'קפה טורקי 200 גרם', 36, '29/11/2026']
+    ]), 'מלאי');
+    XLSX.writeFile(wb, 'AccountBrief-template.xlsx');
+  }
+
+  function bindImport() {
+    $('#importBtn').addEventListener('click', () => openDataModal());
+    $('#wizLoad').addEventListener('click', commitImport);
+    $('#wizTemplate').addEventListener('click', downloadTemplate);
+    $('#wizGeneric').addEventListener('click', () => {
+      const P = W.parts.sales;
+      if (!P) return;
+      $('#dataModal').classList.remove('open');
+      loadGeneric(P.rows, P.fileName);
+    });
+  }
+
   // ============================================================ meetings calendar
   const pad2 = (n) => String(n).padStart(2, '0');
   const hhmm = (d) => `${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
@@ -691,6 +912,12 @@
       const start = new Date(n.getFullYear(), n.getMonth(), n.getDate() + off, h, m);
       return { start: start.getTime(), end: start.getTime() + (dur || 60) * 60000 };
     };
+    if (S.dataset === 'user' && E) {
+      const top = topCustomers(4);
+      const slots = [[0, 9, 30], [0, 11, 0], [0, 14, 30], [1, 10, 0]];
+      const kinds = ['פגישת סחר', 'שיחת מעקב הזמנות', 'מו״מ מבצעים', 'סקירת מדפים'];
+      return top.map((c, i) => ({ ...at(...slots[i]), title: `${kinds[i]} | לקוח ${c.customer_id} (${c.customer_name})` }));
+    }
     return [
       { ...at(0, 9, 0, 30), title: 'שיחת מעקב הזמנות | לקוח 1009 (שוק עירוני הרצל)' },
       { ...at(0, 10, 30), title: 'פגישת סחר שנתית | לקוח 1004 (סופר גל דיזנגוף)', location: 'דיזנגוף 50, תל אביב' },
@@ -706,8 +933,12 @@
     return m;
   }
 
-  function setMeetings(list, source) {
-    CAL.meetings = list.map(enrichMeeting).sort((a, z) => a.start - z.start);
+  function setMeetings(list, source, restoring) {
+    CAL.meetings = list.map((m) => ({ ...m })).map(enrichMeeting).sort((a, z) => a.start - z.start);
+    if (!restoring) {
+      if (/דמו/.test(source)) store.set('ab.meetings', null);
+      else store.set('ab.meetings', { source, list: CAL.meetings.map(({ start, end, allDay, title, location, description }) => ({ start, end, allDay, title, location, description })) });
+    }
     CAL.source = source;
     $('#calSource').textContent = source;
     $('#calGoogle').classList.toggle('on', /Google/.test(source));
@@ -735,7 +966,7 @@
       else if (mins > 0 && mins <= 120) badge = `<span class="m-badge soon">בעוד ${mins < 60 ? mins + ' דק׳' : Math.floor(mins / 60) + ':' + pad2(mins % 60) + ' ש׳'}</span>`;
       else if (m.end <= now) badge = '<span class="m-badge">הסתיימה</span>';
       const dur = m.end && m.allDay !== true ? Math.round((m.end - m.start) / 60000) : null;
-      const cust = m.customer ? `<b>#${m.customer.customer_id}</b> · ${esc(m.customer.customer_name)}` : esc(m.location || 'לא זוהה לקוח בכותרת');
+      const cust = m.customer ? `<b><bdi>#${esc(m.customer.customer_id)}</bdi></b> · ${esc(m.customer.customer_name)}` : esc(m.location || 'לא זוהה לקוח בכותרת');
       return `${sep}<li><button type="button" class="meeting ${m.end <= now ? 'past' : ''} ${CAL.active === m ? 'active' : ''}" data-meeting="${i}">
         <span class="m-time">${m.allDay ? 'כל היום' : hhmm(d)}${dur ? `<small>${dur} דק׳</small>` : ''}</span>
         <span style="min-width:0"><div class="m-title">${esc(m.label)}</div><div class="m-cust">${cust}</div></span>
@@ -941,7 +1172,7 @@
       return;
     }
     const c = E.ctx.meta.custById[S.lock];
-    $('#lockLabel').textContent = `מסונן לפי לקוח #${c.customer_id} · ${c.customer_name}`;
+    $('#lockLabel').textContent = `מסונן לפי לקוח \u2066#${c.customer_id}\u2069 · ${c.customer_name}`;
     chip.hidden = false;
     $('#question').placeholder = `שאלו על ${c.customer_name}, למשל: מה הרווחיות שלו?`;
     E.ctx.last = null;
@@ -982,7 +1213,7 @@
       <div class="msg msg-ai"><div class="avatar">AB</div><div class="ai-body">
         <div class="ai-card" data-idx="${S.current}">
           <div class="ai-headline">הכנתי תדרוך ל<b>${esc(c.customer_name)}</b>: ${br.talking.length} נקודות לשיחה, ${br.points.length} פריטים לבדיקה.</div>
-          <div class="ai-meta"><span class="lock-tag">לקוח #${c.customer_id}</span><span>${esc(when)}</span><span class="sep"></span><bdi>${br.ms.toFixed(0)}ms</bdi><span class="open-link">בקנבס ${ICON.arrow}</span></div>
+          <div class="ai-meta"><span class="lock-tag">לקוח <bdi>#${esc(c.customer_id)}</bdi></span><span>${esc(when)}</span><span class="sep"></span><bdi>${br.ms.toFixed(0)}ms</bdi><span class="open-link">בקנבס ${ICON.arrow}</span></div>
         </div>
         <div class="followups"><div class="followups-label">${ICON.spark} מכאן כל שאלה תרוץ על הלקוח הזה</div>${a.followups.map((f) => `<button type="button" class="chip-q" data-q="${esc(f)}">${ICON.arrow}<span>${esc(f)}</span></button>`).join('')}</div>
       </div></div>`);
@@ -1002,6 +1233,8 @@
     const br = a.brief, c = br.customer, k = br.kpi;
     const m = a.meeting;
     const utilCls = br.util >= 85 ? 'risk' : br.util >= 70 ? 'warn' : '';
+    const I = br.info || {};
+    const hasCost = I.hasCost !== false, hasInv = I.hasInventory !== false;
     const lmLabel = TQCharts.prettyKey(br.lastMonth);
     const yoyCls = k.yoy == null ? '' : k.yoy >= 0 ? 'pos' : 'neg';
     const groups = { all: br.points.length, lostdecl: br.points.filter((p) => p.type === 'lost' || p.type === 'decline').length, white: br.points.filter((p) => p.type === 'white').length, stock: br.points.filter((p) => p.type === 'stock' || p.type === 'excess').length };
@@ -1010,28 +1243,28 @@
     art.className = 'artifact brief' + (animate ? ' enter' : '');
     art.innerHTML = `
       <div class="brief-top">
-        <div class="art-chips"><span class="chip intent">תדרוך 360°</span><span class="chip">מכירות עד ${esc(lmLabel)}</span><span class="chip">מלאי נכון ל-${esc(fmtDate(E.ctx.meta.snapshot))}</span></div>
+        <div class="art-chips"><span class="chip intent">תדרוך 360°</span><span class="chip">מכירות עד ${esc(lmLabel)}</span>${hasInv && E.ctx.meta.snapshot ? `<span class="chip">מלאי נכון ל-${esc(fmtDate(E.ctx.meta.snapshot))}</span>` : ''}${I.isUser ? '<span class="chip">הנתונים שלך</span>' : ''}</div>
         <div class="art-actions"><button type="button" class="btn brief-btn" data-print><svg class="ic" viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg> הכן דף תדרוך לפגישה (PDF)</button></div>
       </div>
       <section class="profile">
         <div class="cust-id"><div><small>לקוח</small><b>${c.customer_id}</b></div></div>
         <div style="min-width:0">
           <h2>${esc(c.customer_name)}</h2>
-          <div class="profile-meta"><span>רשת <b>${esc(c.chain)}</b></span><span>עיר <b>${esc(c.city)}</b></span><span>מנהל תיק <b>${esc(c.account_manager)}</b></span><span>תנאי תשלום <b>${esc(c.payment_terms)}</b></span></div>
+          <div class="profile-meta">${[['רשת', c.chain !== 'ללא רשת' ? c.chain : null], ['עיר', c.city], ['מנהל תיק', c.account_manager], ['תנאי תשלום', c.payment_terms]].filter(([, v]) => v).map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join('')}</div>
           ${m ? `<div class="next-meet"><svg class="ic" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>פגישה: ${esc(dayLabel(new Date(m.start)))} ${m.allDay ? '' : hhmm(new Date(m.start))} · ${esc(m.label)}</div>` : '<div class="next-meet" style="background:var(--bg-2);color:var(--muted)">אין פגישה מתוזמנת ביומן</div>'}
         </div>
         <div class="credit">
-          <div class="credit-row"><span>ניצול מסגרת אשראי</span><b><bdi>${FMT.pct(br.util)}</bdi></b></div>
+          ${br.util != null ? `<div class="credit-row"><span>ניצול מסגרת אשראי</span><b><bdi>${FMT.pct(br.util)}</bdi></b></div>
           <div class="meter ${utilCls}"><i style="width:${Math.min(100, br.util).toFixed(1)}%"></i></div>
-          <small><bdi>${FMT.money(c.open_balance)}</bdi> בשימוש מתוך <bdi>${FMT.money(c.credit_limit)}</bdi></small>
-          <div class="last-order ${br.daysSince > 45 ? 'warn' : ''}">הזמנה אחרונה: ${esc(fmtDate(c.last_order_date))} (לפני ${br.daysSince} ימים)</div>
+          <small><bdi>${FMT.money(c.open_balance || 0)}</bdi> בשימוש מתוך <bdi>${FMT.money(c.credit_limit)}</bdi></small>` : '<div class="credit-row"><span>מסגרת אשראי</span><b>—</b></div><small class="data-missing">לא נטען קובץ לקוחות עם מסגרת אשראי</small>'}
+          ${c.last_order_date ? `<div class="last-order ${br.daysSince > 45 ? 'warn' : ''}">הזמנה אחרונה: ${esc(fmtDate(c.last_order_date))} (${br.daysSince <= 0 ? 'היום' : `לפני ${br.daysSince} ימים`})</div>` : ''}
         </div>
       </section>
       <div class="brief-kpis">
         <div class="kpi primary"><div class="kpi-label">מכירות מתחילת השנה (YTD)</div><div class="kpi-value"><bdi>${FMT.money(k.ytd_revenue)}</bdi></div><div class="kpi-sub">ינו׳–${esc(lmLabel.split(' ')[0])} ${esc(br.lastMonth.slice(0, 4))}</div></div>
         <div class="kpi"><div class="kpi-label">צמיחה מול תקופה מקבילה</div><div class="kpi-value ${yoyCls}"><bdi>${FMT.signedPct(k.yoy)}</bdi></div><div class="kpi-sub">מול <bdi>${FMT.money(k.ytd_prev_revenue)}</bdi> אשתקד</div></div>
-        <div class="kpi"><div class="kpi-label">אחוז רווח גולמי ממוצע</div><div class="kpi-value"><bdi>${FMT.pct(k.ytd_margin_pct)}</bdi></div><div class="kpi-sub ${k.ytd_margin_pct < k.chain_margin_pct ? 'neg' : 'pos'}">ממוצע הרשת <bdi>${FMT.pct(k.chain_margin_pct)}</bdi></div></div>
-        <div class="kpi"><div class="kpi-label">יתרת מלאי נוכחית</div><div class="kpi-value"><bdi>${FMT.money(k.stock_value)}</bdi></div><div class="kpi-sub ${k.shortage_items ? 'neg' : ''}">${k.shortage_items} פריטים בסיכון חוסר</div></div>
+        <div class="kpi"><div class="kpi-label">אחוז רווח גולמי ממוצע</div>${hasCost ? `<div class="kpi-value"><bdi>${FMT.pct(k.ytd_margin_pct)}</bdi></div><div class="kpi-sub ${k.ytd_margin_pct < k.chain_margin_pct ? 'neg' : 'pos'}">${I.hasChain === false ? 'ממוצע כל הלקוחות' : 'ממוצע הרשת'} <bdi>${FMT.pct(k.chain_margin_pct)}</bdi></div>` : '<div class="kpi-value">—</div><div class="kpi-sub">אין עמודת עלות בקובץ</div>'}</div>
+        <div class="kpi"><div class="kpi-label">יתרת מלאי נוכחית</div>${hasInv && k.stock_value != null ? `<div class="kpi-value"><bdi>${FMT.money(k.stock_value)}</bdi></div><div class="kpi-sub ${k.shortage_items ? 'neg' : ''}">${k.shortage_items || 0} פריטים בסיכון חוסר</div>` : '<div class="kpi-value">—</div><div class="kpi-sub">לא נטען קובץ מלאי</div>'}</div>
       </div>
       <div class="brief-grid">
         <div style="min-width:0"><div class="layer-label">מגמת רכישות חודשית · 12 חודשים מול אשתקד</div><div class="brief-trend"></div></div>
