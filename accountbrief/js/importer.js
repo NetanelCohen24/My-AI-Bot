@@ -21,10 +21,12 @@
       { key: 'product', label: 'מוצר (שם או מק״ט)', required: true, syn: ['תיאור פריט', 'שם פריט', 'שם מוצר', 'תאור פריט', 'תיאור מוצר', 'פריט', 'מוצר', 'item name', 'itemname', 'product name', 'description', 'product', 'item', 'מק״ט', 'מקט', 'מק"ט', 'קוד פריט', 'קוד מוצר', 'sku', 'item code', 'itemcode'] },
       { key: 'category', label: 'קטגוריה', syn: ['קטגוריה', 'קבוצת פריט', 'קבוצת פריטים', 'קבוצת מוצר', 'משפחת מוצר', 'משפחה', 'מחלקה', 'קבוצה', 'category', 'item group', 'product group', 'family', 'itmsgrpnam'] },
       { key: 'brand', label: 'מותג / ספק', syn: ['מותג', 'ספק', 'יצרן', 'brand', 'manufacturer', 'vendor'] },
-      { key: 'units', label: 'כמות', syn: ['כמות', 'יחידות', 'כמות יח', 'כמות במלאי', 'qty', 'quantity', 'units'] },
-      { key: 'revenue', label: 'סכום מכירה', required: true, syn: ['סכום לפני מע״מ', 'סכום לפני מעמ', 'סכום נטו', 'סה״כ', 'סהכ', 'סה"כ', 'סכום', 'מחזור', 'מכירות', 'הכנסה', 'הכנסות', 'מחיר כולל', 'net amount', 'line total', 'linetotal', 'amount', 'revenue', 'sales', 'total', 'net'] },
-      { key: 'cost', label: 'עלות', syn: ['עלות מכר', 'עלות כוללת', 'עלות', 'cogs', 'total cost', 'cost'] },
-      { key: 'gross_profit', label: 'רווח גולמי', syn: ['רווח גולמי', 'רווח', 'gross profit', 'profit', 'margin amount'] },
+      { key: 'units', label: 'כמות', exclude: /מחיר|סכום|עלות|price|amount|cost|₪|ש"ח|ש״ח/i, syn: ['כמות', 'יחידות', 'כמות יח', 'כמות במלאי', 'qty', 'quantity', 'units'] },
+      { key: 'revenue', label: 'סכום מכירה (סה״כ לשורה)', required: true, exclude: /מחיר|הנחה|אחוז|%|כמות|יחיד|ליח|qty|quantity|units|price|discount|rate|עמלה|commission|משקל|weight|עלות|cost|רווח|profit/i, syn: ['סכום לפני מע״מ', 'סכום לפני מעמ', 'סכום נטו', 'סה״כ', 'סהכ', 'סה"כ', 'סכום', 'מחזור', 'מכירות', 'הכנסה', 'הכנסות', 'מחיר כולל', 'net amount', 'line total', 'linetotal', 'amount', 'revenue', 'sales', 'total', 'net'] },
+      { key: 'cost', label: 'עלות (סה״כ לשורה)', exclude: /יחיד|ליח|unit|מחיר עלות|אחוז|%/i, syn: ['עלות מכר', 'עלות כוללת', 'סה״כ עלות', 'סהכ עלות', 'עלות', 'cogs', 'total cost', 'cost'] },
+      { key: 'unit_price', label: 'מחיר ליחידה', exclude: /עלות|cost|הנחה|discount/i, syn: ['מחיר ליחידה', 'מחיר יחידה', 'מחיר נטו ליחידה', 'מחיר נטו', 'מחיר מכירה', 'מחיר', 'unit price', 'net price', 'price'] },
+      { key: 'unit_cost', label: 'עלות ליחידה', syn: ['עלות ליחידה', 'עלות יחידה', 'מחיר עלות', 'unit cost', 'cost price'] },
+      { key: 'gross_profit', label: 'רווח גולמי (₪)', exclude: /אחוז|%|percent|pct/i, syn: ['רווח גולמי', 'רווח', 'gross profit', 'profit', 'margin amount'] },
       { key: 'chain', label: 'רשת / קבוצת לקוחות', syn: ['רשת', 'קבוצת לקוחות', 'קבוצת לקוח', 'שרשרת', 'chain', 'customer group', 'retailer', 'groupname'] },
       { key: 'branch', label: 'סניף (שם)', syn: ['שם סניף', 'תיאור סניף', 'סניף', 'שם אתר', 'כתובת אספקה', 'כתובת למשלוח', 'נקודת אספקה', 'אתר אספקה', 'מחסן לקוח', 'ship to name', 'store name', 'branch name', 'branch', 'store', 'site'] },
       { key: 'branch_id', label: 'קוד סניף', syn: ['קוד סניף', 'מס סניף', 'מספר סניף', 'מס׳ סניף', 'מס\' סניף', 'קוד אתר', 'קוד כתובת', 'ship to', 'ship-to', 'shipto', 'store id', 'store code', 'branch code', 'branch id', 'site id'] },
@@ -124,6 +126,8 @@
     headers.forEach((h) => {
       const n = norm(h);
       fields.forEach((f, fi) => {
+        if (f.exclude && f.exclude.test(h)) return;
+        if (f.key === 'revenue' && /מע.?מ|vat|tax/i.test(h) && !/לפני|ללא|נטו|before|excl|net/i.test(h)) return;
         f.syn.forEach((sy, si) => {
           const ns = norm(sy);
           let score = 0;
@@ -151,6 +155,11 @@
       }
     }
     return map;
+  }
+
+  function missingRequired(kind, map) {
+    return FIELDS[kind].filter((f) => f.required && !map[f.key])
+      .filter((f) => !(kind === 'sales' && f.key === 'revenue' && map.unit_price && map.units));
   }
 
   // ------------------------------------------------------------ value parsing
@@ -206,14 +215,21 @@
     const branchLast = new Map();
     const agg = new Map();
     const cust = new Map();
-    const hasCost = !!(m.cost || m.gross_profit);
+    const hasCost = !!(m.cost || m.gross_profit || (m.unit_cost && m.units));
+    const lineRevenue = (r) => {
+      const v = m.revenue ? toNum(get(r, 'revenue')) : null;
+      if (v != null) return v;
+      const pr = toNum(get(r, 'unit_price')), q = toNum(get(r, 'units'));
+      return pr != null && q != null ? pr * q : null;
+    };
+    const totals = { revenue: 0, cost: 0, byYear: {} };
     const hasUnits = !!m.units;
     S.rows.forEach((r) => {
       const id = cid(get(r, 'customer_id'));
       if (id == null) { skipped.id++; return; }
       const date = toDate(get(r, 'date'));
       if (!date) { skipped.date++; return; }
-      const rev = toNum(get(r, 'revenue'));
+      const rev = lineRevenue(r);
       if (rev == null) { skipped.rev++; return; }
       const product = txt(get(r, 'product')) || 'ללא שם מוצר';
       const month = date.slice(0, 7);
@@ -239,14 +255,24 @@
       const units = hasUnits ? (toNum(get(r, 'units')) || 0) : (rev > 0 ? 1 : rev < 0 ? -1 : 0);
       a.units += units;
       a.revenue += rev;
-      if (m.cost) a.cogs += toNum(get(r, 'cost')) || 0;
-      else if (m.gross_profit) a.cogs += rev - (toNum(get(r, 'gross_profit')) || 0);
+      let lineCost = 0;
+      if (m.cost) lineCost = toNum(get(r, 'cost')) || 0;
+      else if (m.unit_cost && m.units) lineCost = (toNum(get(r, 'unit_cost')) || 0) * (toNum(get(r, 'units')) || 0);
+      else if (m.gross_profit) lineCost = rev - (toNum(get(r, 'gross_profit')) || 0);
+      a.cogs += lineCost;
       agg.set(key, a);
+      const yr = date.slice(0, 4);
+      const ty = totals.byYear[yr] || (totals.byYear[yr] = { revenue: 0, cost: 0, rows: 0 });
+      ty.revenue += rev; ty.cost += lineCost; ty.rows++;
+      totals.revenue += rev; totals.cost += lineCost;
     });
     if (skipped.id) warnings.push(`${skipped.id.toLocaleString('en-US')} שורות בלי קוד לקוח דולגו.`);
     if (skipped.date) warnings.push(`${skipped.date.toLocaleString('en-US')} שורות עם תאריך שלא זוהה דולגו.`);
     if (skipped.rev) warnings.push(`${skipped.rev.toLocaleString('en-US')} שורות בלי סכום מכירה דולגו.`);
     if (!hasCost) warnings.push('לא נמצאה עמודת עלות או רווח, ולכן אחוז הרווח הגולמי לא יוצג.');
+    totals.margin = hasCost && totals.revenue ? (totals.revenue - totals.cost) / totals.revenue * 100 : null;
+    totals.suspicious = hasCost && totals.margin != null && (totals.margin < -10 || totals.margin > 85);
+    if (totals.suspicious) warnings.unshift(`אחוז הרווח הגולמי שיצא מהקובץ הוא ${totals.margin.toFixed(1)}%, וזה לא הגיוני. כנראה עמודת הסכום או עמודת העלות לא מותאמת נכון. בדקו שהסכום הוא סה״כ השורה ולא מחיר ליחידה, כמות או הנחה.`);
     if (!hasUnits) warnings.push('לא נמצאה עמודת כמות. הכמות תחושב כמספר שורות המכירה.');
 
     // customers file (optional) enriches the account master
@@ -362,9 +388,25 @@
         hasCost, hasUnits, hasChain: hasChain || structure !== 'none', hasInventory: inventory.length > 0, hasCredit: customers.some((c) => c.credit_limit != null),
         snapshot, partialMonth: partial, months: [months[0], months[months.length - 1]],
         files: Object.fromEntries(Object.entries(parts).filter(([, v]) => v).map(([k, v]) => [k, v.fileName])),
-        sourceRows: S.rows.length, importedAt: new Date().toISOString()
+        sourceRows: S.rows.length, importedAt: new Date().toISOString(), totals, map: S.map
       }
     };
+  }
+
+  // When cost ≫ revenue (or the reverse), find the numeric column whose total best fits a ~28% margin
+  function suggestRevenue(part) {
+    const m = part.map;
+    if (!m.cost && !m.unit_cost) return null;
+    const rows = part.rows.slice(0, 5000);
+    const sum = (h) => rows.reduce((a, r) => a + (toNum(r[h]) || 0), 0);
+    const costSum = m.cost ? sum(m.cost) : rows.reduce((a, r) => a + (toNum(r[m.unit_cost]) || 0) * (toNum(r[m.units]) || 0), 0);
+    if (!costSum) return null;
+    const used = new Set(Object.entries(m).filter(([k]) => k !== 'revenue').map(([, v]) => v));
+    const cands = part.headers.filter((h) => !used.has(h) && h !== m.revenue && rows.filter((r) => toNum(r[h]) != null).length > rows.length * 0.8)
+      .map((h) => { const t = sum(h); return { h, margin: t ? (t - costSum) / t * 100 : -Infinity }; })
+      .filter((c) => c.margin > 3 && c.margin < 70)
+      .sort((a, z) => Math.abs(a.margin - 28) - Math.abs(z.margin - 28));
+    return cands[0] || null;
   }
 
   // ------------------------------------------------------------ IndexedDB
@@ -407,5 +449,5 @@
     });
   }
 
-  global.TQImport = { FIELDS, KIND_LABEL, STRUCTURES, resolveStructure, readWorkbook, readSheet, guessMapping, build, toDate, toNum, save, load, clear };
+  global.TQImport = { FIELDS, KIND_LABEL, STRUCTURES, resolveStructure, missingRequired, suggestRevenue, readWorkbook, readSheet, guessMapping, build, toDate, toNum, save, load, clear };
 })(typeof window !== 'undefined' ? window : globalThis);

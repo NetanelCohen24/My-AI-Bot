@@ -582,7 +582,7 @@
       html += `<div class="schema-note">אלה <b>הנתונים שלך</b>, שנטענו ב-${esc(new Date(I.importedAt).toLocaleString('he-IL', { dateStyle: 'medium', timeStyle: 'short' }))} ונשמרו בדפדפן במחשב הזה בלבד. קבצים: ${Object.entries(I.files || {}).map(([k, f]) => `${TQImport.KIND_LABEL[k]} <b>${esc(f)}</b>`).join(' · ')}.
         <ul style="margin:8px 0 0;padding-inline-start:18px">${has(I.hasCost, 'עלות או רווח (אחוז רווח גולמי)')}${has(I.hasUnits, 'כמויות')}${has(I.hasChain, 'רשת / קבוצת לקוחות')}${has(I.hasCredit, 'מסגרות אשראי')}${has(I.hasInventory, 'מלאי')}</ul>
         ${(S.userWarnings || []).length ? `<div style="margin-top:8px">${S.userWarnings.map((w) => esc(w)).join('<br>')}</div>` : ''}</div>
-        <div class="schema-actions"><button class="btn btn-primary" id="reimport" type="button">ייבוא מחדש</button><button class="btn btn-ghost" id="wipeData" type="button">מחיקת הנתונים שלי וחזרה לדמו</button></div>`;
+        <div class="schema-actions"><button class="btn btn-primary" id="reimport" type="button">בדיקה ותיקון של התאמת העמודות</button><button class="btn btn-ghost" id="wipeData" type="button">מחיקת הנתונים שלי וחזרה לדמו</button></div>`;
       ['customers', 'sales', 'inventory'].forEach((t) => {
         const cols = TQData.schema[t];
         html += `<div class="schema-table"><div class="schema-table-head"><code>${t}</code><span>${alasql.tables[t].data.length.toLocaleString('en-US')} rows</span></div>${cols.map(([c, ty, d]) => `<div class="schema-col"><code>${c}</code><span class="t">${ty}</span><span class="d">${esc(d)}</span></div>`).join('')}</div>`;
@@ -744,7 +744,11 @@
     return alasql(`SELECT customer_id, customer_name, SUM(revenue) AS r FROM sales WHERE sale_year = ${y} GROUP BY customer_id, customer_name ORDER BY r DESC LIMIT ${n}`);
   }
 
-  function openDataModal(file) {
+  async function openDataModal(file) {
+    if (!file && !W.parts.sales && window.TQImport) {
+      const raw = await TQImport.load('raw');
+      if (raw && raw.sales) Object.entries(raw).forEach(([k, P]) => { W.parts[k] = P; });
+    }
     renderSlots();
     $('#dataModal').classList.add('open');
     $('#dataModal').setAttribute('aria-hidden', 'false');
@@ -767,7 +771,7 @@
             ${P.encoding ? `<span>קידוד: <b>${P.encoding}</b></span>` : ''}
           </div>
           ${kind === 'sales' ? `<div class="slot-meta"><span>מבנה רשתות וסניפים: <select data-structure>${Object.entries(TQImport.STRUCTURES).map(([k, v]) => `<option value="${k}" ${k === (P.structure || 'auto') ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></span><span id="structHint"></span></div>` : ''}
-          <div class="map-grid">${fields.map((f) => `<div class="map-row ${f.required && !P.map[f.key] ? 'missing' : P.map[f.key] ? 'auto' : ''}"><label>${esc(f.label)}${f.required ? ' <span class="star">*</span>' : ''}</label><select data-map="${kind}" data-key="${f.key}">${opts(P.map[f.key])}</select></div>`).join('')}</div>
+          <div class="map-grid">${fields.map((f) => `<div class="map-row ${TQImport.missingRequired(kind, P.map).some((x) => x.key === f.key) ? 'missing' : P.map[f.key] ? 'auto' : ''}"><label>${esc(f.label)}${f.required ? ' <span class="star">*</span>' : ''}</label><select data-map="${kind}" data-key="${f.key}">${opts(P.map[f.key])}</select></div>`).join('')}</div>
           ${kind === 'sales' ? '<div class="preview-wrap" id="wizPreview"></div>' : ''}`;
       }
       return `<section class="slot ${info.req ? 'req' : ''}">
@@ -785,9 +789,7 @@
       P.map[e.target.dataset.key] = e.target.value || undefined;
       if (!e.target.value) delete P.map[e.target.dataset.key];
       store.set(headerKey(e.target.dataset.map, P.headers), P.map);
-      e.target.closest('.map-row').classList.toggle('missing', !e.target.value && TQImport.FIELDS[e.target.dataset.map].find((f) => f.key === e.target.dataset.key).required);
-      e.target.closest('.map-row').classList.toggle('auto', !!e.target.value);
-      validate();
+      renderSlots();
     }));
     const stSel = $('#wizSlots [data-structure]');
     if (stSel) stSel.addEventListener('change', (e) => { W.parts.sales.structure = e.target.value; validate(); });
@@ -826,7 +828,7 @@
       $('#wizGeneric').disabled = !P;
       if (!P) { sum.innerHTML = '<span class="data-missing">בחרו קובץ מכירות כדי להתחיל.</span>'; $('#wizLoad').disabled = true; return; }
       const missing = Object.entries(W.parts).filter(([, v]) => v).flatMap(([kind, v]) =>
-        TQImport.FIELDS[kind].filter((f) => f.required && !v.map[f.key]).map((f) => `${TQImport.KIND_LABEL[kind]}: ${f.label}`));
+        TQImport.missingRequired(kind, v.map).map((f) => `${TQImport.KIND_LABEL[kind]}: ${f.label}${f.key === 'revenue' ? ' (או מחיר ליחידה + כמות)' : ''}`));
       if (missing.length) {
         sum.innerHTML = `<span class="err">חסרה התאמה לעמודות חובה:</span><ul>${missing.map((m) => `<li>${esc(m)}</li>`).join('')}</ul>`;
         $('#wizLoad').disabled = true;
@@ -843,8 +845,23 @@
         if (hint) hint.innerHTML = I0.structure === 'none' ? '<span class="data-missing">לא זוהו רשתות וסניפים</span>' : `זוהו <b>${I0.chainCount}</b> רשתות עם <b>${I0.branchCount}</b> סניפים${(W.parts.sales.structure || 'auto') === 'auto' ? ` · ${esc(TQImport.STRUCTURES[I0.structure])}` : ''}`;
         if ($('#wizPreview')) TQCharts.render($('#wizPreview'), { type: 'table' }, prev, { type: 'table', compact: true });
         const [a, z] = ds.info.months;
-        sum.innerHTML = `<span class="ok">הקובץ נקרא בהצלחה: ${ds.customers.length.toLocaleString('en-US')} לקוחות · ${new Set(ds.sales.map((r) => r.product)).size.toLocaleString('en-US')} מוצרים · ${TQCharts.prettyKey(a)} – ${TQCharts.prettyKey(z)}${ds.inventory.length ? ` · ${ds.inventory.length} שורות מלאי` : ''}</span>${ds.warnings.length ? `<ul>${ds.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
+        const T = ds.info.totals || { byYear: {} };
+        const yrs = Object.keys(T.byYear).sort();
+        const hasC = ds.info.hasCost;
+        const sugg = T.suspicious ? TQImport.suggestRevenue(W.parts.sales) : null;
+        const totalsHTML = `<div class="totals-check">
+          <div class="totals-title">בדיקת סבירות: האם אלה המספרים שאתם מכירים?</div>
+          <table class="data-table"><thead><tr><th>שנה</th><th class="n">שורות</th><th class="n">סה״כ מכירות</th>${hasC ? '<th class="n">סה״כ עלות</th><th class="n">% רווח</th>' : ''}</tr></thead><tbody>
+          ${yrs.map((y) => { const t = T.byYear[y]; const mg = t.revenue ? (t.revenue - t.cost) / t.revenue * 100 : null; return `<tr><td>${y}</td><td class="n">${t.rows.toLocaleString('en-US')}</td><td class="n"><bdi>₪${Math.round(t.revenue).toLocaleString('en-US')}</bdi></td>${hasC ? `<td class="n"><bdi>₪${Math.round(t.cost).toLocaleString('en-US')}</bdi></td><td class="n ${mg == null || mg < -10 || mg > 85 ? 'neg' : ''}"><bdi>${mg == null ? '—' : mg.toFixed(1) + '%'}</bdi></td>` : ''}</tr>`; }).join('')}
+          </tbody></table>
+          <div class="totals-map">הסכום נלקח מ: <b>${esc(W.parts.sales.map.revenue || ('מחיר ליחידה × כמות'))}</b>${W.parts.sales.map.cost ? ` · העלות מ: <b>${esc(W.parts.sales.map.cost)}</b>` : W.parts.sales.map.unit_cost ? ` · העלות מ: <b>${esc(W.parts.sales.map.unit_cost)} × כמות</b>` : ''}${W.parts.sales.map.units ? ` · הכמות מ: <b>${esc(W.parts.sales.map.units)}</b>` : ''}</div>
+          ${T.suspicious ? `<div class="totals-alert">⚠ אחוז הרווח הכולל הוא ${T.margin.toFixed(1)}%. זה כמעט בטוח סימן שעמודת הסכום או העלות לא נכונה.${sugg ? ` העמודה <b>${esc(sugg.h)}</b> נותנת אחוז רווח של ${sugg.margin.toFixed(1)}%. <button type="button" class="btn btn-primary" id="applySugg">להשתמש בה כסכום</button>` : ' בדקו בהתאמה למעלה איזו עמודה היא סה״כ השורה.'}</div>` : ''}
+        </div>`;
+        sum.innerHTML = `<span class="ok">הקובץ נקרא בהצלחה: ${ds.customers.length.toLocaleString('en-US')} לקוחות · ${new Set(ds.sales.map((r) => r.product)).size.toLocaleString('en-US')} מוצרים · ${TQCharts.prettyKey(a)} – ${TQCharts.prettyKey(z)}${ds.inventory.length ? ` · ${ds.inventory.length} שורות מלאי` : ''}</span>${ds.warnings.filter((w) => !/^אחוז הרווח הגולמי שיצא/.test(w)).length ? `<ul>${ds.warnings.filter((w) => !/^אחוז הרווח הגולמי שיצא/.test(w)).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}${totalsHTML}`;
+        const ap = $('#applySugg');
+        if (ap) ap.addEventListener('click', () => { W.parts.sales.map.revenue = sugg.h; store.set(headerKey('sales', W.parts.sales.headers), W.parts.sales.map); renderSlots(); });
         $('#wizLoad').disabled = false;
+        $('#wizLoad').textContent = T.suspicious ? 'לטעון בכל זאת' : 'טעינה ושמירה';
       } catch (e) {
         W.ds = null;
         sum.innerHTML = `<span class="err">${esc(e.message)}</span>`;
@@ -858,7 +875,12 @@
     const ds = W.ds;
     $('#wizLoad').disabled = true;
     let saved = true;
-    try { await TQImport.save('dataset', ds); } catch (e) { saved = false; console.error(e); }
+    try {
+      await TQImport.save('dataset', ds);
+      const raw = {};
+      Object.entries(W.parts).forEach(([k, P]) => { if (P) raw[k] = { fileName: P.fileName, headers: P.headers, rows: P.rows, map: P.map, structure: P.structure, headerRow: P.headerRow, encoding: P.encoding, sheet: P.sheet, sheets: [P.sheet] }; });
+      await TQImport.save('raw', raw).catch(() => {});
+    } catch (e) { saved = false; console.error(e); }
     loadUserData(ds);
     $('#dataModal').classList.remove('open');
     $$('.msg', $('#stream')).forEach((m) => m.remove());
@@ -872,6 +894,8 @@
 
   async function clearUserData() {
     await TQImport.clear('dataset');
+    await TQImport.clear('raw');
+    W.parts = { sales: null, customers: null, inventory: null };
     S.dataset = 'demo'; S.userInfo = null;
     E.setInfo({ isUser: false });
     loadBuiltin();
@@ -1304,7 +1328,7 @@
       <div class="brief-kpis">
         <div class="kpi primary"><div class="kpi-label">מכירות מתחילת השנה (YTD)</div><div class="kpi-value"><bdi>${FMT.money(k.ytd_revenue)}</bdi></div><div class="kpi-sub">ינו׳–${esc(lmLabel.split(' ')[0])} ${esc(br.lastMonth.slice(0, 4))}</div></div>
         <div class="kpi"><div class="kpi-label">צמיחה מול תקופה מקבילה</div><div class="kpi-value ${yoyCls}"><bdi>${FMT.signedPct(k.yoy)}</bdi></div><div class="kpi-sub">מול <bdi>${FMT.money(k.ytd_prev_revenue)}</bdi> אשתקד</div></div>
-        <div class="kpi"><div class="kpi-label">אחוז רווח גולמי ממוצע</div>${hasCost ? `<div class="kpi-value"><bdi>${FMT.pct(k.ytd_margin_pct)}</bdi></div><div class="kpi-sub ${k.ytd_margin_pct < k.chain_margin_pct ? 'neg' : 'pos'}">${esc(br.cmpLabel)} <bdi>${FMT.pct(k.chain_margin_pct)}</bdi></div>` : '<div class="kpi-value">—</div><div class="kpi-sub">אין עמודת עלות בקובץ</div>'}</div>
+        <div class="kpi"><div class="kpi-label">אחוז רווח גולמי ממוצע</div>${hasCost && k.ytd_margin_pct != null && Math.abs(k.ytd_margin_pct) > 100 ? '<div class="kpi-value">—</div><div class="kpi-sub neg">חשד לטעות בעמודת העלות או הסכום</div>' : hasCost ? `<div class="kpi-value"><bdi>${FMT.pct(k.ytd_margin_pct)}</bdi></div><div class="kpi-sub ${k.ytd_margin_pct < k.chain_margin_pct ? 'neg' : 'pos'}">${esc(br.cmpLabel)} <bdi>${FMT.pct(k.chain_margin_pct)}</bdi></div>` : '<div class="kpi-value">—</div><div class="kpi-sub">אין עמודת עלות בקובץ</div>'}</div>
         <div class="kpi"><div class="kpi-label">יתרת מלאי נוכחית</div>${hasInv && k.stock_value != null ? `<div class="kpi-value"><bdi>${FMT.money(k.stock_value)}</bdi></div><div class="kpi-sub ${k.shortage_items ? 'neg' : ''}">${k.shortage_items || 0} פריטים בסיכון חוסר</div>` : '<div class="kpi-value">—</div><div class="kpi-sub">לא נטען קובץ מלאי</div>'}</div>
       </div>
       <div class="brief-grid">
