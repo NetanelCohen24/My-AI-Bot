@@ -690,3 +690,19 @@ label.btn { cursor: pointer; }
 .schema-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
 .data-missing { font-size: 12px; color: var(--faint); }
 @media (max-width: 560px) { .map-row { grid-template-columns: 1fr; gap: 3px; } }
+
+/* ---------------- chain → branch analysis ---------------- */
+.cust-id.chain { background: var(--sage); }
+.cust-id.branch { background: var(--terra); }
+.cust-id small + b + small, .cust-id b + small { margin-top: 1px; }
+.link-btn { border: 0; background: none; padding: 0; font: inherit; font-weight: 600; color: var(--indigo); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.branch-table tr.click { cursor: pointer; }
+.branch-table tr.click:hover td { background: var(--indigo-tint); }
+.branch-table tr.click:focus-visible td { outline: 2px solid var(--indigo); outline-offset: -2px; }
+.branch-table tr.idle td.prod { color: var(--terra); }
+.branch-table .pos { color: var(--sage); font-weight: 600; } .branch-table .neg { color: var(--terra); font-weight: 600; }
+.branch-table td { vertical-align: middle; }
+.share-bar { display: inline-block; width: 64px; height: 6px; border-radius: 6px; background: var(--bg-2); margin-inline-end: 8px; vertical-align: middle; overflow: hidden; }
+.share-bar i { display: block; height: 100%; background: var(--indigo); border-radius: 6px; }
+@media (max-width: 860px) { .branch-table { min-width: 680px; } }
+@media print { html.print-brief .branch-table tr.extra { display: none; } html.print-brief .branch-table td, html.print-brief .branch-table th { padding: 4px 8px; font-size: 10px; } }

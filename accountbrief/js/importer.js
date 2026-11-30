@@ -26,7 +26,8 @@
       { key: 'cost', label: 'עלות', syn: ['עלות מכר', 'עלות כוללת', 'עלות', 'cogs', 'total cost', 'cost'] },
       { key: 'gross_profit', label: 'רווח גולמי', syn: ['רווח גולמי', 'רווח', 'gross profit', 'profit', 'margin amount'] },
       { key: 'chain', label: 'רשת / קבוצת לקוחות', syn: ['רשת', 'קבוצת לקוחות', 'קבוצת לקוח', 'שרשרת', 'chain', 'customer group', 'retailer', 'groupname'] },
-      { key: 'branch', label: 'סניף', syn: ['סניף', 'branch', 'store'] },
+      { key: 'branch', label: 'סניף (שם)', syn: ['שם סניף', 'תיאור סניף', 'סניף', 'שם אתר', 'כתובת אספקה', 'כתובת למשלוח', 'נקודת אספקה', 'אתר אספקה', 'מחסן לקוח', 'ship to name', 'store name', 'branch name', 'branch', 'store', 'site'] },
+      { key: 'branch_id', label: 'קוד סניף', syn: ['קוד סניף', 'מס סניף', 'מספר סניף', 'מס׳ סניף', 'מס\' סניף', 'קוד אתר', 'קוד כתובת', 'ship to', 'ship-to', 'shipto', 'store id', 'store code', 'branch code', 'branch id', 'site id'] },
       { key: 'city', label: 'עיר / אזור', syn: ['עיר', 'ישוב', 'יישוב', 'אזור', 'city', 'region', 'area'] },
       { key: 'account_manager', label: 'סוכן / מנהל תיק', syn: ['מנהל תיק', 'מנהל לקוח', 'איש מכירות', 'סוכן', 'agent', 'sales rep', 'salesperson', 'account manager', 'slpname'] }
     ],
@@ -43,11 +44,36 @@
     inventory: [
       { key: 'customer_id', label: 'קוד לקוח', required: true, syn: ['קוד לקוח', 'מס לקוח', 'מספר לקוח', 'קוד חשבון', 'חשבון', 'customer id', 'customer code', 'cardcode'] },
       { key: 'product', label: 'מוצר (כמו בקובץ המכירות)', required: true, syn: ['תיאור פריט', 'שם פריט', 'שם מוצר', 'פריט', 'מוצר', 'item name', 'product', 'item', 'מק״ט', 'מקט', 'קוד פריט', 'sku', 'item code'] },
+      { key: 'branch', label: 'סניף (שם)', syn: ['שם סניף', 'סניף', 'כתובת אספקה', 'store name', 'branch', 'store'] },
+      { key: 'branch_id', label: 'קוד סניף', syn: ['קוד סניף', 'מס סניף', 'מספר סניף', 'store id', 'branch code', 'ship to'] },
       { key: 'stock_units', label: 'כמות במלאי', required: true, syn: ['כמות במלאי', 'יתרת מלאי', 'מלאי', 'כמות', 'on hand', 'stock', 'qty on hand', 'quantity', 'qty'] },
       { key: 'date', label: 'תאריך ספירה', syn: ['תאריך ספירה', 'תאריך', 'date', 'snapshot'] }
     ]
   };
   const KIND_LABEL = { sales: 'קובץ מכירות', customers: 'קובץ לקוחות', inventory: 'קובץ מלאי' };
+  const STRUCTURES = {
+    auto: 'זיהוי אוטומטי',
+    column: 'קוד הלקוח הוא הרשת, הסניף בעמודה נפרדת',
+    customer: 'כל קוד לקוח הוא סניף, הרשת בעמודה נפרדת',
+    split: 'שם הלקוח כולל רשת וסניף (למשל „רמי לוי - מודיעין")',
+    none: 'אין רשתות וסניפים'
+  };
+  const SEP = /\s+[-–—|]\s+|\s*[-–—]\s+|\s+[-–—]\s*/;
+  const splitName = (n) => { const parts = String(n || '').split(SEP); return parts.length >= 2 ? [parts[0].trim(), parts.slice(1).join(' - ').trim()] : [String(n || '').trim(), null]; };
+  function resolveStructure(S) {
+    const m = S.map;
+    const want = S.structure || 'auto';
+    if (want !== 'auto') return want;
+    if (m.branch || m.branch_id) return 'column';
+    if (m.chain) return 'customer';
+    if (m.customer_name) {
+      const names = [...new Set(S.rows.map((r) => r[m.customer_name]).filter((v) => v != null).map(String))].slice(0, 2000);
+      const withSep = names.filter((n) => SEP.test(n));
+      const prefixes = new Set(withSep.map((n) => splitName(n)[0]));
+      if (names.length >= 2 && withSep.length >= names.length * 0.4 && prefixes.size <= withSep.length * 0.7) return 'split';
+    }
+    return 'none';
+  }
 
   // ------------------------------------------------------------ reading files
   async function readWorkbook(file) {
@@ -176,6 +202,8 @@
     const cid = (v) => { const t = txt(v); if (!t) return null; return numericIds && /^\d+$/.test(t) ? +t : t; };
 
     let skipped = { id: 0, date: 0, rev: 0 };
+    const structure = resolveStructure(S);
+    const branchLast = new Map();
     const agg = new Map();
     const cust = new Map();
     const hasCost = !!(m.cost || m.gross_profit);
@@ -190,15 +218,24 @@
       const product = txt(get(r, 'product')) || 'ללא שם מוצר';
       const month = date.slice(0, 7);
       const c = cust.get(id) || { customer_id: id, customer_name: null, chain: null, branch: null, city: null, account_manager: null, last_order_date: null };
-      c.customer_name = c.customer_name || txt(get(r, 'customer_name'));
-      c.chain = c.chain || txt(get(r, 'chain'));
-      c.branch = c.branch || txt(get(r, 'branch'));
+      const name = txt(get(r, 'customer_name'));
+      c.customer_name = c.customer_name || name;
+      // chain → branch hierarchy for this row
+      const bName = txt(get(r, 'branch')), bCode = txt(get(r, 'branch_id'));
+      let rowChain = txt(get(r, 'chain')), rowBranch = null;
+      if (structure === 'column') { rowBranch = bName || bCode || null; rowChain = rowChain || name; }
+      else if (structure === 'split') { const [ch, br] = splitName(name); rowChain = rowChain || ch; rowBranch = br || name; }
+      else rowBranch = bName || name;
+      c.chain = c.chain || rowChain;
+      c.branch = c.branch || rowBranch;
       c.city = c.city || txt(get(r, 'city'));
       c.account_manager = c.account_manager || txt(get(r, 'account_manager'));
       if (rev > 0 && (!c.last_order_date || date > c.last_order_date)) c.last_order_date = date;
       cust.set(id, c);
-      const key = id + '\u0000' + product + '\u0000' + month;
-      const a = agg.get(key) || { customer_id: id, product, month, category: txt(get(r, 'category')), brand: txt(get(r, 'brand')), units: 0, revenue: 0, cogs: 0 };
+      const bKey = id + '\u0000' + (rowBranch || '');
+      if (rev > 0 && (!branchLast.has(bKey) || date > branchLast.get(bKey))) branchLast.set(bKey, date);
+      const key = id + '\u0000' + (structure === 'column' ? rowBranch || '' : '') + '\u0000' + product + '\u0000' + month;
+      const a = agg.get(key) || { customer_id: id, product, month, branch: structure === 'column' ? rowBranch : null, branch_code: structure === 'column' && bName && bCode ? bCode : null, chain: structure === 'column' ? rowChain : null, category: txt(get(r, 'category')), brand: txt(get(r, 'brand')), units: 0, revenue: 0, cogs: 0 };
       const units = hasUnits ? (toNum(get(r, 'units')) || 0) : (rev > 0 ? 1 : rev < 0 ? -1 : 0);
       a.units += units;
       a.revenue += rev;
@@ -230,6 +267,7 @@
         cust.set(id, c);
       });
     }
+    if (structure === 'column') cust.forEach((c) => { c.chain = c.chain || c.customer_name || `לקוח ${c.customer_id}`; });
     const hasChain = [...cust.values()].some((c) => c.chain);
     const customers = [...cust.values()].map((c) => ({
       customer_id: c.customer_id,
@@ -261,7 +299,8 @@
         sale_month: a.month, sale_quarter: `${y}-Q${Math.ceil(mo / 3)}`, sale_year: y,
         customer_id: a.customer_id, customer_name: c.customer_name, account_manager: c.account_manager,
         credit_limit: c.credit_limit, last_order_date: c.last_order_date,
-        chain: c.chain, branch: c.branch || c.customer_name, city: c.city,
+        chain: a.chain || c.chain, branch: a.branch || (structure === 'column' ? 'ללא סניף' : c.branch || c.customer_name), branch_code: a.branch_code,
+        branch_last_order: branchLast.get(a.customer_id + '\u0000' + (a.branch || (structure === 'column' ? '' : c.branch || ''))) || c.last_order_date, city: c.city,
         category: a.category || 'כללי', product: a.product, brand: a.brand,
         segment: /בריא|אורגני|טבעי|health|organic/i.test((a.category || '') + ' ' + a.product) ? 'בריאות' : 'רגיל',
         units: Math.round(a.units * 100) / 100, revenue, cogs,
@@ -278,13 +317,13 @@
       const im = parts.inventory.map;
       const last = months[months.length - 1];
       const from = (() => { let [y, mo] = last.split('-').map(Number); mo -= 2; while (mo < 1) { mo += 12; y--; } return `${y}-${String(mo).padStart(2, '0')}`; })();
-      const rate = new Map();
+      const rate = new Map(), rateB = new Map();
+      const addRate = (map, k, r) => { const o = map.get(k) || { units: 0, rev: 0, cogs: 0 }; o.units += r.units; o.rev += r.revenue; o.cogs += r.cogs || 0; map.set(k, o); };
       sales.filter((r) => r.sale_month >= from).forEach((r) => {
-        const k = r.customer_id + '\u0000' + r.product;
-        const o = rate.get(k) || { units: 0, rev: 0, cogs: 0 };
-        o.units += r.units; o.rev += r.revenue; o.cogs += r.cogs || 0;
-        rate.set(k, o);
+        addRate(rate, r.customer_id + '\u0000' + r.product, r);
+        addRate(rateB, r.customer_id + '\u0000' + r.branch + '\u0000' + r.product, r);
       });
+      const invHasBranch = !!(im.branch || im.branch_id);
       const invDates = [];
       const catOf = new Map();
       sales.forEach((s) => { const k = s.customer_id + '\u0000' + s.product; if (!catOf.has(k)) catOf.set(k, s); });
@@ -296,14 +335,15 @@
         const d = im.date ? toDate(r[im.date]) : null;
         if (d) invDates.push(d);
         const c = byId.get(id) || { customer_name: `לקוח ${id}`, chain: 'ללא רשת' };
-        const rt = rate.get(id + '\u0000' + product) || { units: 0, rev: 0, cogs: 0 };
+        const invBranch = invHasBranch ? (txt(im.branch ? r[im.branch] : null) || txt(im.branch_id ? r[im.branch_id] : null)) : null;
+        const rt = (invBranch && rateB.get(id + '\u0000' + invBranch + '\u0000' + product)) || rate.get(id + '\u0000' + product) || { units: 0, rev: 0, cogs: 0 };
         const avg = rt.units / 92;
         const unitValue = rt.units ? (hasCost ? rt.cogs : rt.rev) / rt.units : 0;
         const cover = avg > 0 ? Math.round((stock / avg) * 10) / 10 : null;
         const catRow = catOf.get(id + '\u0000' + product);
         inventory.push({
           snapshot_date: d || snapshot, customer_id: id, customer_name: c.customer_name, account_manager: c.account_manager,
-          credit_limit: c.credit_limit, last_order_date: c.last_order_date, chain: c.chain, branch: c.branch, city: c.city,
+          credit_limit: c.credit_limit, last_order_date: c.last_order_date, chain: c.chain, branch: invBranch || (structure === 'column' ? 'ללא סניף' : c.branch || c.customer_name), city: c.city,
           category: catRow ? catRow.category : 'כללי', product, brand: catRow ? catRow.brand : null, segment: catRow ? catRow.segment : 'רגיל',
           stock_units: stock, avg_daily_units: Math.round(avg * 10) / 10, days_of_cover: cover == null ? 999 : cover,
           stock_value: Math.round(stock * unitValue),
@@ -318,7 +358,8 @@
     return {
       sales, customers, inventory, warnings,
       info: {
-        hasCost, hasUnits, hasChain, hasInventory: inventory.length > 0, hasCredit: customers.some((c) => c.credit_limit != null),
+        structure, chainCount: new Set(sales.map((r) => r.chain)).size, branchCount: new Set(sales.map((r) => r.customer_id + '\u0000' + r.branch)).size,
+        hasCost, hasUnits, hasChain: hasChain || structure !== 'none', hasInventory: inventory.length > 0, hasCredit: customers.some((c) => c.credit_limit != null),
         snapshot, partialMonth: partial, months: [months[0], months[months.length - 1]],
         files: Object.fromEntries(Object.entries(parts).filter(([, v]) => v).map(([k, v]) => [k, v.fileName])),
         sourceRows: S.rows.length, importedAt: new Date().toISOString()
@@ -366,5 +407,5 @@
     });
   }
 
-  global.TQImport = { FIELDS, KIND_LABEL, readWorkbook, readSheet, guessMapping, build, toDate, toNum, save, load, clear };
+  global.TQImport = { FIELDS, KIND_LABEL, STRUCTURES, resolveStructure, readWorkbook, readSheet, guessMapping, build, toDate, toNum, save, load, clear };
 })(typeof window !== 'undefined' ? window : globalThis);

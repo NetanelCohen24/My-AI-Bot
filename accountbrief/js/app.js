@@ -35,6 +35,7 @@
     ['מלאי', 'אילו מוצרים בסיכון חוסר במלאי?'],
     ['EN', 'Revenue by account manager in 2026']
   ];
+  const BRANCH_ASKS = ['מה ההכנסות לפי סניף?', 'אילו סניפים ירדו הכי הרבה מול אשתקד?', 'אילו סניפים צמחו הכי הרבה ברבעון האחרון?', 'הכן לי הצעת מבצע'];
   const LOCKED_ASKS = ['מה הרווחיות שלו בקטגוריית הבריאות?', 'הכן לי הצעת מבצע', 'אילו קטגוריות צמחו הכי הרבה ברבעון האחרון?', 'מה מגמת ההכנסות החודשית?'];
 
   const S = { answers: [], current: -1, board: [], history: [], hIdx: -1, busy: false, view: 'canvas', mode: 'builtin', fileName: null, lock: null };
@@ -71,8 +72,8 @@
     setInterval(renderMeetings, 60000);
     // opening artifact: the brief for the next meeting on today's calendar
     const now = Date.now();
-    const next = CAL.meetings.find((m) => m.customer && m.end > now) || CAL.meetings.find((m) => m.customer);
-    if (next) openBrief(next.customer.customer_id, next, { opening: true });
+    const next = CAL.meetings.find((m) => (m.customer || m.chain) && m.end > now) || CAL.meetings.find((m) => m.customer || m.chain);
+    if (next) openBrief(next.customer ? { kind: 'customer', id: next.customer.customer_id } : { kind: 'chain', chain: next.chain }, next, { opening: true });
     else if (S.dataset === 'user') { const top = topCustomers(1)[0]; if (top) openBrief(top.customer_id, null, { opening: true }); }
     $('#question').focus();
   }
@@ -90,9 +91,14 @@
     const meta = E.loadMeta();
     S.mode = 'builtin'; S.fileName = null; S.dataset = 'demo';
     setSource(`FMCG מובנה · ${customers.length} לקוחות · ${meta.rows.toLocaleString('en-US')} שורות מכירה`, false);
-    $('#custList').innerHTML = customers.map((c) => `<option value="${c.customer_id} · ${esc(c.customer_name)}"></option>`).join('');
+    fillCustList(customers);
     if (CAL.meetings.length) { CAL.meetings.forEach(enrichMeeting); renderMeetings(); }
     console.info(`[AccountBrief] in-memory DB ready in ${(performance.now() - t0).toFixed(0)}ms`);
+  }
+
+  function fillCustList(customers) {
+    $('#custList').innerHTML = E.chains().map((ch) => `<option value="רשת · ${esc(ch)}"></option>`).join('')
+      + customers.map((c) => `<option value="${esc(c.customer_id)} · ${esc(c.customer_name)}"></option>`).join('');
   }
 
   function setSource(label, custom) {
@@ -193,12 +199,15 @@
   const BRIEF_RE = /(תדרוך|דשבורד|brief|dashboard|360)/i;
   async function ask(q) {
     // "פתח תדרוך ללקוח 1004" or just "1004" opens the account brief instead of a chart answer
-    const cust = S.mode === 'builtin' ? E.findCustomer(q) : null;
-    const bare = q.replace(/[#?!.,״"׳']/g, '').replace(/(פתח|הכן|הצג|תן|לי|את|ה?תדרוך|דשבורד|brief|open|show|360°?|ל?לקוח|customer|account|של|for|ל-?)/gi, '').trim();
-    if (cust && (BRIEF_RE.test(q) || /^\d{4}$/.test(bare) || bare === cust.customer_name)) {
-      $('#welcome').hidden = true;
-      openBrief(cust.customer_id, null);
-      return;
+    const tgt = findTarget(q);
+    const bare = q.replace(/[#?!.,״"׳']/g, '').replace(/(פתח|הכן|הצג|תן|לי|את|ה?תדרוך|דשבורד|brief|open|show|360°?|ל?לקוח|ל?רשת|customer|account|chain|של|for|ל-?)/gi, '').replace(/\s+/g, ' ').trim();
+    if (tgt) {
+      const nm = tgt.kind === 'chain' ? tgt.chain : E.ctx.meta.custById[tgt.id].customer_name;
+      if (BRIEF_RE.test(q) || /^\S{1,12}$/.test(bare) && E.ctx.meta.custById[bare] || bare === nm || bare === String(tgt.id)) {
+        $('#welcome').hidden = true;
+        openBrief(tgt, null);
+        return;
+      }
     }
     S.busy = true;
     $('#sendBtn').disabled = true;
@@ -220,7 +229,7 @@
     let ans, err;
     for (let i = 0; i < steps.length; i++) {
       markStep(i); $('.thinking .t', think).textContent = steps[i] + '…';
-      if (i === 2) { try { ans = E.ask(q, { customer: S.mode === 'builtin' ? S.lock : null }); } catch (e) { err = e; console.error(e); } }
+      if (i === 2) { try { ans = E.ask(q, { lock: S.mode === 'builtin' ? S.lock : null }); } catch (e) { err = e; console.error(e); } }
       await sleep(i === 2 ? 220 : 150);
     }
 
@@ -249,7 +258,7 @@
     const meta = a.sql
       ? `<span>${esc(VIZ_NAME[vt] || vt)}</span><span class="sep"></span><span>${a.rows.length.toLocaleString('en-US')} שורות</span><span class="sep"></span><bdi>${a.ms != null ? a.ms.toFixed(0) + 'ms' : ''}</bdi>${a.parse && a.parse.merged ? '<span class="sep"></span><span>המשך לשאלה הקודמת</span>' : ''}`
       : '<span>לא זוהה מדד או חיתוך</span>';
-    const lock = a.parse && a.parse.filters && a.parse.filters.customer && S.lock ? `<span class="lock-tag">לקוח <bdi>#${esc(a.parse.filters.customer[0])}</bdi></span>` : '';
+    const lock = a.parse && S.lock ? `<span class="lock-tag"><bdi>${esc(lockLabel(S.lock).tag)}</bdi></span>` : '';
     return `<div class="ai-card" data-idx="${idx}"><div class="ai-headline">${a.insight.headline}</div><div class="ai-meta">${lock}${meta}<span class="open-link">בקנבס ${ICON.arrow}</span></div></div>`;
   }
 
@@ -714,8 +723,9 @@
     const meta = E.loadMeta();
     S.mode = 'builtin'; S.dataset = 'user'; S.userInfo = ds.info; S.userWarnings = ds.warnings || [];
     S.fileName = ds.info.files.sales;
-    setSource(`הנתונים שלך · ${ds.customers.length.toLocaleString('en-US')} לקוחות · ${meta.rows.toLocaleString('en-US')} שורות`, true);
-    $('#custList').innerHTML = ds.customers.map((c) => `<option value="${esc(c.customer_id)} · ${esc(c.customer_name)}"></option>`).join('');
+    const I = ds.info;
+    setSource(`הנתונים שלך · ${I.structure && I.structure !== 'none' ? `${I.chainCount} רשתות · ${I.branchCount} סניפים` : `${ds.customers.length.toLocaleString('en-US')} לקוחות`} · ${meta.rows.toLocaleString('en-US')} שורות`, true);
+    fillCustList(ds.customers);
     const top = topCustomers(2);
     renderStarters([
       ...top.map((c) => ['תדרוך', `פתח תדרוך ללקוח ${c.customer_id}`]),
@@ -756,6 +766,7 @@
             <span><b>${P.rows.length.toLocaleString('en-US')}</b> שורות</span>
             ${P.encoding ? `<span>קידוד: <b>${P.encoding}</b></span>` : ''}
           </div>
+          ${kind === 'sales' ? `<div class="slot-meta"><span>מבנה רשתות וסניפים: <select data-structure>${Object.entries(TQImport.STRUCTURES).map(([k, v]) => `<option value="${k}" ${k === (P.structure || 'auto') ? 'selected' : ''}>${esc(v)}</option>`).join('')}</select></span><span id="structHint"></span></div>` : ''}
           <div class="map-grid">${fields.map((f) => `<div class="map-row ${f.required && !P.map[f.key] ? 'missing' : P.map[f.key] ? 'auto' : ''}"><label>${esc(f.label)}${f.required ? ' <span class="star">*</span>' : ''}</label><select data-map="${kind}" data-key="${f.key}">${opts(P.map[f.key])}</select></div>`).join('')}</div>
           ${kind === 'sales' ? '<div class="preview-wrap" id="wizPreview"></div>' : ''}`;
       }
@@ -778,6 +789,8 @@
       e.target.closest('.map-row').classList.toggle('auto', !!e.target.value);
       validate();
     }));
+    const stSel = $('#wizSlots [data-structure]');
+    if (stSel) stSel.addEventListener('change', (e) => { W.parts.sales.structure = e.target.value; validate(); });
     $$('#wizSlots [data-sheet]').forEach((sel) => sel.addEventListener('change', (e) => { const P = W.parts[e.target.dataset.sheet]; applySheet(e.target.dataset.sheet, P, e.target.value); renderSlots(); }));
     $$('#wizSlots [data-unslot]').forEach((b) => b.addEventListener('click', () => { W.parts[b.dataset.unslot] = null; renderSlots(); }));
     validate();
@@ -823,7 +836,11 @@
       try {
         const ds = TQImport.build(W.parts);
         W.ds = ds;
-        const prev = ds.sales.slice(0, 6).map((r) => ({ 'קוד לקוח': r.customer_id, 'שם לקוח': r.customer_name, 'חודש': r.sale_month, 'מוצר': r.product, 'קטגוריה': r.category, 'כמות': r.units, 'סכום': r.revenue }));
+        const I0 = ds.info;
+        const multi = I0.structure !== 'none';
+        const prev = ds.sales.slice(0, 6).map((r) => ({ 'קוד לקוח': r.customer_id, 'שם לקוח': r.customer_name, ...(multi ? { 'רשת': r.chain, 'סניף': r.branch } : {}), 'חודש': r.sale_month, 'מוצר': r.product, 'כמות': r.units, 'סכום': r.revenue }));
+        const hint = $('#structHint');
+        if (hint) hint.innerHTML = I0.structure === 'none' ? '<span class="data-missing">לא זוהו רשתות וסניפים</span>' : `זוהו <b>${I0.chainCount}</b> רשתות עם <b>${I0.branchCount}</b> סניפים${(W.parts.sales.structure || 'auto') === 'auto' ? ` · ${esc(TQImport.STRUCTURES[I0.structure])}` : ''}`;
         if ($('#wizPreview')) TQCharts.render($('#wizPreview'), { type: 'table' }, prev, { type: 'table', compact: true });
         const [a, z] = ds.info.months;
         sum.innerHTML = `<span class="ok">הקובץ נקרא בהצלחה: ${ds.customers.length.toLocaleString('en-US')} לקוחות · ${new Set(ds.sales.map((r) => r.product)).size.toLocaleString('en-US')} מוצרים · ${TQCharts.prettyKey(a)} – ${TQCharts.prettyKey(z)}${ds.inventory.length ? ` · ${ds.inventory.length} שורות מלאי` : ''}</span>${ds.warnings.length ? `<ul>${ds.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}`;
@@ -928,7 +945,9 @@
   }
 
   function enrichMeeting(m) {
-    m.customer = S.mode === 'builtin' && E ? E.findCustomer([m.title, m.location, m.description].filter(Boolean).join(' ')) : null;
+    const text = [m.title, m.location, m.description].filter(Boolean).join(' ');
+    m.customer = S.mode === 'builtin' && E ? E.findCustomer(text) : null;
+    m.chain = !m.customer && S.mode === 'builtin' && E ? E.findChain(text) : null;
     m.label = String(m.title || 'פגישה ללא כותרת').split('|')[0].trim();
     return m;
   }
@@ -961,12 +980,12 @@
       lastDay = day;
       const mins = Math.round((m.start - now) / 60000);
       let badge = '';
-      if (!m.customer) badge = '<span class="m-badge nocust">ללא קוד לקוח</span>';
+      if (!m.customer && !m.chain) badge = '<span class="m-badge nocust">ללא קוד לקוח</span>';
       else if (now >= m.start && now < m.end) badge = '<span class="m-badge now">עכשיו</span>';
       else if (mins > 0 && mins <= 120) badge = `<span class="m-badge soon">בעוד ${mins < 60 ? mins + ' דק׳' : Math.floor(mins / 60) + ':' + pad2(mins % 60) + ' ש׳'}</span>`;
       else if (m.end <= now) badge = '<span class="m-badge">הסתיימה</span>';
       const dur = m.end && m.allDay !== true ? Math.round((m.end - m.start) / 60000) : null;
-      const cust = m.customer ? `<b><bdi>#${esc(m.customer.customer_id)}</bdi></b> · ${esc(m.customer.customer_name)}` : esc(m.location || 'לא זוהה לקוח בכותרת');
+      const cust = m.customer ? `<b><bdi>#${esc(m.customer.customer_id)}</bdi></b> · ${esc(m.customer.customer_name)}` : m.chain ? `<b>רשת</b> · ${esc(m.chain)}` : esc(m.location || 'לא זוהה לקוח בכותרת');
       return `${sep}<li><button type="button" class="meeting ${m.end <= now ? 'past' : ''} ${CAL.active === m ? 'active' : ''}" data-meeting="${i}">
         <span class="m-time">${m.allDay ? 'כל היום' : hhmm(d)}${dur ? `<small>${dur} דק׳</small>` : ''}</span>
         <span style="min-width:0"><div class="m-title">${esc(m.label)}</div><div class="m-cust">${cust}</div></span>
@@ -979,22 +998,22 @@
       const b = e.target.closest('[data-meeting]');
       if (!b) return;
       const m = CAL.meetings[+b.dataset.meeting];
-      if (!m.customer) { toast('לא מצאתי קוד לקוח בכותרת הפגישה. הוסיפו "לקוח 1004" לכותרת.'); return; }
-      openBrief(m.customer.customer_id, m);
+      if (!m.customer && !m.chain) { toast('לא מצאתי קוד לקוח או שם רשת בכותרת הפגישה. הוסיפו למשל "לקוח 1004" לכותרת.'); return; }
+      openBrief(m.customer ? { kind: 'customer', id: m.customer.customer_id } : { kind: 'chain', chain: m.chain }, m);
     });
     // quick customer search
     $('#quickSearch').addEventListener('submit', (e) => {
       e.preventDefault();
       const v = $('#custSearch').value.trim();
       if (!v) return;
-      const c = S.mode === 'builtin' ? E.findCustomer(v) : null;
-      if (!c) { toast(`לא נמצא לקוח עבור "${v}"`); return; }
+      const t = findTarget(v);
+      if (!t) { toast(`לא נמצא לקוח או רשת עבור "${v}"`); return; }
       $('#custSearch').value = '';
       $('#custSearch').blur();
-      openBrief(c.customer_id, null);
+      openBrief(t, null);
     });
     $('#custSearch').addEventListener('change', () => {
-      if (/^\d{4} · /.test($('#custSearch').value)) $('#quickSearch').requestSubmit();
+      if (/ · /.test($('#custSearch').value)) $('#quickSearch').requestSubmit();
     });
     document.addEventListener('keydown', (e) => {
       if (e.key === '/' && !/INPUT|TEXTAREA/.test(document.activeElement.tagName) && !document.activeElement.isContentEditable) { e.preventDefault(); $('#custSearch').focus(); }
@@ -1162,8 +1181,15 @@
   }
 
   // ============================================================ context lock
-  function setLock(id) {
-    S.lock = id || null;
+  const normTarget = (t) => (t == null ? null : typeof t === 'object' ? t : { kind: 'customer', id: E.ctx.meta.custById[t] ? E.ctx.meta.custById[t].customer_id : t });
+  function lockLabel(t) {
+    if (t.kind === 'chain') return { text: `מסונן לפי רשת ${t.chain}`, name: `רשת ${t.chain}`, tag: `רשת ${t.chain}` };
+    const c = E.ctx.meta.custById[t.id];
+    if (t.kind === 'branch') return { text: `מסונן לפי סניף ${t.branch} · ${c.customer_name}`, name: `סניף ${t.branch}`, tag: `סניף ${t.branch}` };
+    return { text: `מסונן לפי לקוח \u2066#${c.customer_id}\u2069 · ${c.customer_name}`, name: c.customer_name, tag: `לקוח #${c.customer_id}` };
+  }
+  function setLock(target) {
+    S.lock = normTarget(target);
     const chip = $('#lockChip');
     if (!S.lock) {
       chip.hidden = true;
@@ -1171,36 +1197,51 @@
       CAL.active = null; renderMeetings();
       return;
     }
-    const c = E.ctx.meta.custById[S.lock];
-    $('#lockLabel').textContent = `מסונן לפי לקוח \u2066#${c.customer_id}\u2069 · ${c.customer_name}`;
+    const L = lockLabel(S.lock);
+    $('#lockLabel').textContent = L.text;
     chip.hidden = false;
-    $('#question').placeholder = `שאלו על ${c.customer_name}, למשל: מה הרווחיות שלו?`;
+    $('#question').placeholder = `שאלו על ${L.name}, למשל: ${S.lock.kind === 'branch' ? 'מה הרווחיות בסניף?' : 'מה ההכנסות לפי סניף?'}`;
     E.ctx.last = null;
   }
 
+  // customer code, customer name, branch, or chain name inside free text
+  function findTarget(text) {
+    if (S.mode !== 'builtin') return null;
+    const c = E.findCustomer(text);
+    if (c) return { kind: 'customer', id: c.customer_id };
+    const ch = E.findChain(text);
+    return ch ? { kind: 'chain', chain: ch } : null;
+  }
+
   // ============================================================ 360° account brief
-  function nextMeetingFor(id) {
+  function nextMeetingFor(t) {
     const now = Date.now();
-    const ms = CAL.meetings.filter((m) => m.customer && m.customer.customer_id === id);
+    t = normTarget(t);
+    const ms = CAL.meetings.filter((m) => (t.kind === 'chain'
+      ? (m.chain === t.chain || (m.customer && m.customer.chain === t.chain))
+      : m.customer && m.customer.customer_id === t.id));
     return ms.find((m) => m.end > now) || ms[ms.length - 1] || null;
   }
 
-  function openBrief(id, meeting, opts) {
+  function openBrief(target, meeting, opts) {
     opts = opts || {};
     if (S.mode !== 'builtin') { toast('תדרוך לקוח זמין על הדאטה-סט המובנה. חזרו אליו דרך "מבנה הנתונים".'); return; }
-    const br = E.brief(id);
-    if (!br) { toast(`לא נמצא לקוח ${id}`); return; }
-    meeting = meeting || nextMeetingFor(id);
+    target = normTarget(target);
+    const br = E.brief(target);
+    if (!br) { toast('לא נמצא לקוח או רשת בשם הזה'); return; }
+    meeting = meeting || nextMeetingFor(target);
     CAL.active = meeting || null;
     renderMeetings();
-    setLock(id);
+    setLock(br.target);
+    const L = lockLabel(br.target);
+    const asks = br.branches.length ? BRANCH_ASKS : LOCKED_ASKS;
     if (S.view !== 'canvas') setView('canvas');
     const c = br.customer;
     const a = {
       kind: 'brief', brief: br, meeting, question: `תדרוך 360° · ${c.customer_name}`, title: 'תדרוך לפגישה',
       rows: [], viz: { type: 'brief' }, ms: br.ms, sql: null, chips: ['תדרוך 360°'],
-      insight: { headline: `תדרוך מוכן: ${esc(c.customer_name)} <span class="num">#${c.customer_id}</span>`, bullets: br.talking.map((t) => t.text) },
-      followups: LOCKED_ASKS.slice(0, 3)
+      insight: { headline: `תדרוך מוכן: ${esc(L.name)}`, bullets: br.talking.map((t) => t.text) },
+      followups: asks.slice(0, 3), asks
     };
     S.answers.push(a);
     S.current = S.answers.length - 1;
@@ -1209,13 +1250,13 @@
     const when = meeting ? `${dayLabel(new Date(meeting.start))} ${hhmm(new Date(meeting.start))} · ${meeting.label}` : 'ללא פגישה ביומן';
     const stream = $('#stream');
     stream.insertAdjacentHTML('beforeend', `
-      <div class="msg msg-user"><div class="bubble">${opts.opening ? 'הפגישה הבאה שלי' : 'תדרוך ללקוח'} #${c.customer_id}</div></div>
+      <div class="msg msg-user"><div class="bubble">${opts.opening ? 'הפגישה הבאה שלי' : 'תדרוך'}: ${esc(L.name)}</div></div>
       <div class="msg msg-ai"><div class="avatar">AB</div><div class="ai-body">
         <div class="ai-card" data-idx="${S.current}">
-          <div class="ai-headline">הכנתי תדרוך ל<b>${esc(c.customer_name)}</b>: ${br.talking.length} נקודות לשיחה, ${br.points.length} פריטים לבדיקה.</div>
-          <div class="ai-meta"><span class="lock-tag">לקוח <bdi>#${esc(c.customer_id)}</bdi></span><span>${esc(when)}</span><span class="sep"></span><bdi>${br.ms.toFixed(0)}ms</bdi><span class="open-link">בקנבס ${ICON.arrow}</span></div>
+          <div class="ai-headline">הכנתי תדרוך ל<b>${esc(L.name)}</b>: ${br.branches.length ? `${br.branches.length} סניפים, ` : ''}${br.talking.length} נקודות לשיחה, ${br.points.length} פריטים לבדיקה.</div>
+          <div class="ai-meta"><span class="lock-tag"><bdi>${esc(L.tag)}</bdi></span><span>${esc(when)}</span><span class="sep"></span><bdi>${br.ms.toFixed(0)}ms</bdi><span class="open-link">בקנבס ${ICON.arrow}</span></div>
         </div>
-        <div class="followups"><div class="followups-label">${ICON.spark} מכאן כל שאלה תרוץ על הלקוח הזה</div>${a.followups.map((f) => `<button type="button" class="chip-q" data-q="${esc(f)}">${ICON.arrow}<span>${esc(f)}</span></button>`).join('')}</div>
+        <div class="followups"><div class="followups-label">${ICON.spark} מכאן כל שאלה תרוץ על ${br.kind === 'chain' ? 'הרשת הזו' : br.kind === 'branch' ? 'הסניף הזה' : 'הלקוח הזה'}</div>${a.followups.map((f) => `<button type="button" class="chip-q" data-q="${esc(f)}">${ICON.arrow}<span>${esc(f)}</span></button>`).join('')}</div>
       </div></div>`);
     markActiveCard();
     renderArtifact(a, true);
@@ -1247,10 +1288,10 @@
         <div class="art-actions"><button type="button" class="btn brief-btn" data-print><svg class="ic" viewBox="0 0 24 24"><path d="M6 9V3h12v6M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2M6 14h12v7H6z"/></svg> הכן דף תדרוך לפגישה (PDF)</button></div>
       </div>
       <section class="profile">
-        <div class="cust-id"><div><small>לקוח</small><b>${c.customer_id}</b></div></div>
+        <div class="cust-id ${br.kind}"><div><small>${esc(br.badge)}</small><b>${br.kind === 'chain' ? br.branches.length || '' : br.kind === 'branch' ? '' : esc(c.customer_id)}</b>${br.kind === 'chain' ? '<small>סניפים</small>' : br.kind === 'branch' ? `<small>#${esc(c.customer_id)}</small>` : ''}</div></div>
         <div style="min-width:0">
-          <h2>${esc(c.customer_name)}</h2>
-          <div class="profile-meta">${[['רשת', c.chain !== 'ללא רשת' ? c.chain : null], ['עיר', c.city], ['מנהל תיק', c.account_manager], ['תנאי תשלום', c.payment_terms]].filter(([, v]) => v).map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join('')}</div>
+          <h2>${br.kind === 'chain' ? 'רשת ' : br.kind === 'branch' ? 'סניף ' : ''}${esc(c.customer_name)}</h2>
+          <div class="profile-meta">${br.kind === 'branch' ? `<span>של <button type="button" class="link-btn" data-open-parent>${esc(c.parent_name)} · #${esc(c.customer_id)}</button></span>` : ''}${br.kind === 'customer' && c.chain && c.chain !== 'ללא רשת' && c.chain !== c.customer_name ? (E.chains().includes(c.chain) ? `<span>רשת <button type="button" class="link-btn" data-open-chain="${esc(c.chain)}">${esc(c.chain)}</button></span>` : `<span>רשת <b>${esc(c.chain)}</b></span>`) : ''}${br.branches.length && br.kind !== 'chain' ? `<span><b>${br.branches.length}</b> סניפים</span>` : ''}${[['עיר', c.city], ['מנהל תיק', c.account_manager], ['תנאי תשלום', c.payment_terms]].filter(([, v]) => v).map(([k, v]) => `<span>${k} <b>${esc(v)}</b></span>`).join('')}</div>
           ${m ? `<div class="next-meet"><svg class="ic" viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="15" rx="2"/><path d="M4 10h16M9 3v4M15 3v4"/></svg>פגישה: ${esc(dayLabel(new Date(m.start)))} ${m.allDay ? '' : hhmm(new Date(m.start))} · ${esc(m.label)}</div>` : '<div class="next-meet" style="background:var(--bg-2);color:var(--muted)">אין פגישה מתוזמנת ביומן</div>'}
         </div>
         <div class="credit">
@@ -1263,13 +1304,14 @@
       <div class="brief-kpis">
         <div class="kpi primary"><div class="kpi-label">מכירות מתחילת השנה (YTD)</div><div class="kpi-value"><bdi>${FMT.money(k.ytd_revenue)}</bdi></div><div class="kpi-sub">ינו׳–${esc(lmLabel.split(' ')[0])} ${esc(br.lastMonth.slice(0, 4))}</div></div>
         <div class="kpi"><div class="kpi-label">צמיחה מול תקופה מקבילה</div><div class="kpi-value ${yoyCls}"><bdi>${FMT.signedPct(k.yoy)}</bdi></div><div class="kpi-sub">מול <bdi>${FMT.money(k.ytd_prev_revenue)}</bdi> אשתקד</div></div>
-        <div class="kpi"><div class="kpi-label">אחוז רווח גולמי ממוצע</div>${hasCost ? `<div class="kpi-value"><bdi>${FMT.pct(k.ytd_margin_pct)}</bdi></div><div class="kpi-sub ${k.ytd_margin_pct < k.chain_margin_pct ? 'neg' : 'pos'}">${I.hasChain === false ? 'ממוצע כל הלקוחות' : 'ממוצע הרשת'} <bdi>${FMT.pct(k.chain_margin_pct)}</bdi></div>` : '<div class="kpi-value">—</div><div class="kpi-sub">אין עמודת עלות בקובץ</div>'}</div>
+        <div class="kpi"><div class="kpi-label">אחוז רווח גולמי ממוצע</div>${hasCost ? `<div class="kpi-value"><bdi>${FMT.pct(k.ytd_margin_pct)}</bdi></div><div class="kpi-sub ${k.ytd_margin_pct < k.chain_margin_pct ? 'neg' : 'pos'}">${esc(br.cmpLabel)} <bdi>${FMT.pct(k.chain_margin_pct)}</bdi></div>` : '<div class="kpi-value">—</div><div class="kpi-sub">אין עמודת עלות בקובץ</div>'}</div>
         <div class="kpi"><div class="kpi-label">יתרת מלאי נוכחית</div>${hasInv && k.stock_value != null ? `<div class="kpi-value"><bdi>${FMT.money(k.stock_value)}</bdi></div><div class="kpi-sub ${k.shortage_items ? 'neg' : ''}">${k.shortage_items || 0} פריטים בסיכון חוסר</div>` : '<div class="kpi-value">—</div><div class="kpi-sub">לא נטען קובץ מלאי</div>'}</div>
       </div>
       <div class="brief-grid">
         <div style="min-width:0"><div class="layer-label">מגמת רכישות חודשית · 12 חודשים מול אשתקד</div><div class="brief-trend"></div></div>
         <div style="min-width:0"><div class="layer-label">נקודות שיחה מומלצות</div><ol class="tp-list">${br.talking.map((t) => `<li class="${t.tone}">${t.text}</li>`).join('')}</ol></div>
       </div>
+      ${br.branches.length ? branchTableHTML(br) : ''}
       <div class="layer-label">נקודות תורפה והזדמנויות לפגישה</div>
       <div class="pt-filter" role="group" aria-label="סינון">
         <button type="button" class="active" data-grp="all">הכול (${groups.all})</button>
@@ -1280,7 +1322,7 @@
       <div class="table-wrap"><table class="data-table points-table"><thead><tr><th>סוג</th><th>מוצר</th><th>קטגוריה</th><th>פירוט</th><th>פעולה מומלצת</th></tr></thead><tbody>
         ${br.points.map((p, i) => `<tr data-grp="${grpOf(p.type)}" class="${i >= 10 ? 'extra' : ''}"><td><span class="badge ${p.type}">${TYPE_LABEL[p.type]}</span></td><td class="prod">${esc(p.product)}</td><td class="cat">${esc(p.category)}</td><td><bdi>${esc(p.detail)}</bdi></td><td class="act">${esc(p.action)}</td></tr>`).join('') || '<tr><td colspan="5">לא נמצאו נקודות תורפה. הלקוח במצב טוב.</td></tr>'}
       </tbody></table></div>
-      <div class="brief-ask">${LOCKED_ASKS.map((q) => `<button type="button" class="chip-q" data-q="${esc(q)}">${ICON.arrow}<span>${esc(q)}</span></button>`).join('')}</div>
+      <div class="brief-ask">${(a.asks || LOCKED_ASKS).map((q) => `<button type="button" class="chip-q" data-q="${esc(q)}">${ICON.arrow}<span>${esc(q)}</span></button>`).join('')}</div>
       <details class="drawer-x sql-drawer brief-sql">
         <summary><span class="sql-badge">SQL</span><span>${Object.keys(br.queries).length} השאילתות שבנו את התדרוך</span><span class="meta">AlaSQL · ${br.ms.toFixed(1)} ms</span>${ICON.chev}</summary>
         <div class="sql-body">${Object.values(br.queries).map((q) => `<div class="sql-q-label">${esc(q.label)} · ${q.rows.length} שורות</div><pre class="sql-code">${highlightSQL(q.sql)}</pre>`).join('')}</div>
@@ -1296,13 +1338,33 @@
         $$('.points-table tbody tr[data-grp]', art).forEach((tr) => { tr.hidden = btn.dataset.grp !== 'all' && tr.dataset.grp !== btn.dataset.grp; });
       }));
       $('[data-print]', art).addEventListener('click', () => printBrief(a));
+      $$('[data-branch-open]', art).forEach((tr) => tr.addEventListener('click', () => openBrief(JSON.parse(tr.dataset.branchOpen), null)));
+      const par = $('[data-open-parent]', art); if (par) par.addEventListener('click', () => openBrief({ kind: 'customer', id: br.target.id }, null));
+      const chn = $('[data-open-chain]', art); if (chn) chn.addEventListener('click', () => openBrief({ kind: 'chain', chain: chn.dataset.openChain }, null));
     };
     if (animate && old && !old.classList.contains('skeleton')) { old.classList.add('leave'); setTimeout(mount, 180); } else mount();
   }
 
+  function branchTableHTML(br) {
+    const max = Math.max(...br.branches.map((r) => r.share_pct), 1);
+    const g = (v) => (v == null ? '<span class="data-missing">—</span>' : `<span class="${v >= 0 ? 'pos' : 'neg'}"><bdi>${FMT.signedPct(v)}</bdi></span>`);
+    const I = br.info || {};
+    return `<div class="layer-label">ניתוח סניפים · ${br.branches.length} סניפים · לחצו על סניף לתדרוך שלו</div>
+      <div class="table-wrap"><table class="data-table branch-table"><thead><tr><th>סניף</th><th class="n">מכירות YTD</th><th>נתח</th><th class="n">מול אשתקד</th><th class="n">3 ח׳ מול אשתקד</th>${I.hasCost !== false ? '<th class="n">% רווח</th>' : ''}<th>חודש הזמנה אחרון</th>${I.hasInventory !== false ? '<th class="n">חוסרים</th>' : ''}</tr></thead><tbody>
+      ${br.branches.map((r, i) => `<tr class="click ${i >= 12 ? 'extra' : ''} ${r.inactive ? 'idle' : ''}" data-branch-open='${esc(JSON.stringify(r.open))}' tabindex="0">
+        <td class="prod">${esc(r.branch)}${r.inactive ? ' <span class="badge lost">לא הזמין 60 יום</span>' : r.g3 != null && r.g3 < -15 ? ' <span class="badge decline">בירידה</span>' : ''}</td>
+        <td class="n"><bdi>${FMT.money(r.ytd_revenue)}</bdi></td>
+        <td><span class="share-bar"><i style="width:${(r.share_pct / max * 100).toFixed(0)}%"></i></span><bdi>${FMT.pct(r.share_pct)}</bdi></td>
+        <td class="n">${g(r.yoy)}</td><td class="n">${g(r.g3)}</td>
+        ${I.hasCost !== false ? `<td class="n"><bdi>${FMT.pct(r.margin_pct)}</bdi></td>` : ''}
+        <td>${r.last_month ? esc(TQCharts.prettyKey(r.last_month)) : '—'}</td>
+        ${I.hasInventory !== false ? `<td class="n ${r.shortage_items ? 'neg' : ''}">${r.shortage_items || 0}</td>` : ''}</tr>`).join('')}
+      </tbody></table></div>`;
+  }
+
   async function printBrief(a) {
     const c = a.brief.customer;
-    $('#printTitle').textContent = `תדרוך לפגישה · ${c.customer_name} (#${c.customer_id})`;
+    $('#printTitle').textContent = `תדרוך לפגישה · ${lockLabel(a.brief.target).name}${a.brief.kind === 'customer' ? ` (#${c.customer_id})` : ''}`;
     $('#printDate').textContent = (a.meeting ? `פגישה: ${new Date(a.meeting.start).toLocaleString('he-IL', { dateStyle: 'medium', timeStyle: 'short' })} · ` : '') + `הופק ${new Date().toLocaleDateString('he-IL')}`;
     if (S.view !== 'canvas') setView('canvas');
     $$('#stage .points-table tbody tr').forEach((tr) => { tr.hidden = false; });

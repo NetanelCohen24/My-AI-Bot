@@ -748,16 +748,18 @@
       return { label: 'קנה 2 וחסוך 8%', disc: 8 };
     }
     function promoInsight(p, rows) {
-      const cid = p.filters.customer && p.filters.customer[0];
-      const who = cid ? ctx.meta.custById[cid].customer_name : 'כלל הלקוחות';
+      const cid = p.filters.customer && p.filters.customer.length === 1 ? p.filters.customer[0] : null;
+      const br = cid && p.filters.branch && p.filters.branch.length === 1 ? p.filters.branch[0] : null;
+      const ch = !cid && p.filters.chain && p.filters.chain.length === 1 ? p.filters.chain[0] : null;
+      const who = br ? br : cid ? ctx.meta.custById[cid].customer_name : ch ? `רשת ${ch}` : 'כלל הלקוחות';
       const bullets = rows.slice(0, 4).map((r) => {
         const m = mechanic(r);
         const lift = (r.rev_l3m / 3) * 0.25;
         return `${b(r.product)}: ${r.margin_pct == null ? '' : 'רווחיות ' + num(FMT.pct(r.margin_pct)) + ', '}מכירות ${num(FMT.signedPct(r.growth_pct))} מול אשתקד → מבצע ${b(m.label)} למשך חודש; תוספת הכנסה משוערת ${num(FMT.money(lift))}.`;
       });
       if (cid) {
-        const ws = whitespace(cid, 1);
-        if (ws.rows[0]) bullets.push(`הזדמנות להשקה: ${b(ws.rows[0].product)} עדיין לא נמכר אצל הלקוח, אבל נמכר ${ws.scope ? `ב-${num(ws.rows[0].stores)} סניפים ברשת` : `אצל ${num(ws.rows[0].stores)} לקוחות אחרים`}. מומלץ להכניס אותו למדף במחיר השקה.`);
+        const ws = whitespace(br ? { kind: 'branch', id: cid, branch: br } : { kind: 'customer', id: cid }, 1);
+        if (ws.rows[0]) bullets.push(`הזדמנות להשקה: ${b(ws.rows[0].product)} עדיין לא נמכר כאן, אבל נמכר אצל ${num(ws.rows[0].stores)} ${esc(ws.peerWord)}. מומלץ להכניס אותו למדף במחיר השקה.`);
       }
       return {
         headline: rows.length ? `הצעת מבצע ל${esc(who)}: ${num(rows.length)} מוצרים רווחיים שהמכירות שלהם נחלשו` : `לא נמצאו מוצרים שמתאימים למבצע אצל ${esc(who)}`,
@@ -865,8 +867,9 @@
       if (p.intent === 'promo') out.unshift('מה הרווחיות לפי קטגוריה?', 'אילו מוצרים בסיכון חוסר במלאי?', 'מה מגמת ההכנסות החודשית?');
       let list = out;
       if (p.flags.locked) {
-        list = out.filter((s) => !/(לפי|ב)(רשת|סניף|לקוח|עיר)|לפי (רשת|סניף|לקוח|עיר)|מוצרי הבריאות למוצרים|לפי רשת/.test(s))
-          .map((s) => s.replace(/ בלקוח \d+/g, ''));
+        const banned = p.flags.multiBranch ? /לפי (רשת|לקוח|עיר)|ברשת |בלקוח |מוצרי הבריאות למוצרים/ : /(לפי|ב)(רשת|סניף|לקוח|עיר)|לפי (רשת|סניף|לקוח|עיר)|מוצרי הבריאות למוצרים/;
+        list = out.filter((s) => !banned.test(s));
+        if (p.flags.multiBranch) ['אילו סניפים צמחו הכי הרבה ברבעון האחרון?', 'מה ההכנסות לפי סניף?', 'אילו סניפים ירדו הכי הרבה מול אשתקד?'].forEach((x) => list.push(x));
         ['הכן לי הצעת מבצע', 'מה הרווחיות לפי קטגוריה?', 'אילו קטגוריות צמחו הכי הרבה ברבעון האחרון?', 'מה הרווחיות שלו בקטגוריית הבריאות?', 'אילו מוצרים בסיכון חוסר במלאי?']
           .forEach((x) => list.push(x));
       }
@@ -912,11 +915,25 @@
       if (ctx.mode === 'generic') return askGeneric(question);
       let p = parse(question);
       if (ctx.last && (p.flags.cont || (!p.flags.signals && (Object.keys(p.filters).length || p.time)))) p = mergeWithLast(p);
-      if (opts.customer && ctx.meta.custById[opts.customer]) {
-        // context lock: every question runs on this one account
-        p.filters.customer = [ctx.meta.custById[opts.customer].customer_id];
-        ['chain', 'branch', 'city', 'manager'].forEach((d) => { delete p.filters[d]; });
-        p.dims = p.dims.filter((d) => !['customer', 'branch', 'chain', 'city', 'manager'].includes(d));
+      let lock = opts.lock || (opts.customer != null ? { kind: 'customer', id: opts.customer } : null);
+      if (lock && lock.kind !== 'chain' && !ctx.meta.custById[lock.id]) lock = null;
+      if (lock) {
+        // context lock: every question runs on this chain, customer or branch
+        const drop = (dims, filters) => { p.dims = p.dims.filter((d) => !dims.includes(d)); filters.forEach((d) => { delete p.filters[d]; }); };
+        if (lock.kind === 'chain') {
+          p.filters.chain = [lock.chain];
+          drop(['chain'], ['manager']);
+          p.flags.multiBranch = true;
+        } else if (lock.kind === 'branch') {
+          p.filters.customer = [ctx.meta.custById[lock.id].customer_id];
+          p.filters.branch = [lock.branch];
+          drop(['customer', 'chain', 'branch', 'city', 'manager'], ['chain', 'city', 'manager']);
+        } else {
+          p.filters.customer = [ctx.meta.custById[lock.id].customer_id];
+          const multi = branchesOf(lock.id).length > 1;
+          p.flags.multiBranch = multi;
+          drop(['customer', 'chain', 'city', 'manager', ...(multi ? [] : ['branch'])], ['chain', 'city', 'manager', ...(multi ? [] : ['branch'])]);
+        }
         if (!p.intent && p.flags.cont !== true) p.intent = p.measure !== 'revenue' || p.time || Object.keys(p.filters).length > 1 ? 'total' : null;
         if (!p.dims.length && ['rank', 'share'].includes(p.intent)) p.intent = 'total';
         p.flags.locked = true;
@@ -1071,31 +1088,105 @@
       };
     }
 
-    // ------------------------------------------------------ 360° account brief
-    function whitespace(cid, limit) {
-      const c = ctx.meta.custById[cid], w = windows();
-      const scope = ctx.info.hasChain && c.chain !== 'ללא רשת';
-      const sql = `-- ${scope ? `מוצרים שנמכרים ברשת ${c.chain}` : 'מוצרים שנמכרים אצל לקוחות אחרים'} אבל מעולם לא נמכרו אצל הלקוח\nSELECT * FROM (\n  SELECT\n    product,\n    category,\n    SUM(CASE WHEN customer_id = ${idv(cid)} THEN units ELSE 0 END) AS customer_units,\n    COUNT(DISTINCT customer_id) AS stores,\n    ROUND(SUM(CASE WHEN sale_month >= '${w.h6}' THEN revenue ELSE 0 END) / COUNT(DISTINCT customer_id) / 6) AS avg_monthly_rev\n  FROM sales${scope ? `\n  WHERE chain = ${sq(c.chain)}` : ''}\n  GROUP BY product, category\n) AS t\nWHERE t.customer_units = 0 AND t.avg_monthly_rev > 0\nORDER BY t.avg_monthly_rev DESC\nLIMIT ${limit || 5}`;
-      return { sql, rows: alasql(sql), scope };
+    // ------------------------------------------------------ 360° brief: customer / chain / branch
+    // target: { kind: 'customer', id } | { kind: 'chain', chain } | { kind: 'branch', id, branch }
+    const countBy = (rows, key) => rows.reduce((m, r) => { m[r[key]] = (m[r[key]] || 0) + 1; return m; }, {});
+    function branchesOf(id) {
+      return alasql(`SELECT DISTINCT branch FROM sales WHERE customer_id = ${idv(id)}`).map((r) => r.branch).filter((v) => v != null);
+    }
+    function scopeOf(target) {
+      const M = ctx.meta;
+      if (typeof target !== 'object') target = { kind: 'customer', id: target };
+      const realChain = (ch) => ch && ch !== 'ללא רשת';
+      if (target.kind === 'chain') {
+        const members = M.customers.filter((c) => c.chain === target.chain);
+        if (!members.length) return null;
+        const mgr = Object.entries(countBy(members.filter((c) => c.account_manager), 'account_manager')).sort((a, z) => z[1] - a[1])[0];
+        const lim = members.filter((c) => c.credit_limit != null);
+        const profile = {
+          customer_id: null, customer_name: target.chain, chain: target.chain, branch: null,
+          city: [...new Set(members.map((c) => c.city).filter(Boolean))].length > 1 ? `${new Set(members.map((c) => c.city).filter(Boolean)).size} ערים` : members[0].city,
+          account_manager: mgr ? mgr[0] : null,
+          credit_limit: lim.length ? lim.reduce((a, c) => a + c.credit_limit, 0) : null,
+          open_balance: lim.length ? lim.reduce((a, c) => a + (c.open_balance || 0), 0) : null,
+          payment_terms: null,
+          last_order_date: members.map((c) => c.last_order_date).filter(Boolean).sort().pop() || null
+        };
+        return { target, cond: `chain = ${sq(target.chain)}`, profile, peers: '', unit: 'chain', peerWord: 'רשתות אחרות', cmpCond: '', cmpLabel: 'ממוצע כל הלקוחות', who: 'הרשת', badge: 'רשת' };
+      }
+      const c = M.custById[target.id];
+      if (!c) return null;
+      if (target.kind === 'branch') {
+        const lo = alasql.tables.sales.data.length && 'branch_last_order' in alasql.tables.sales.data[0]
+          ? alasql(`SELECT MAX(branch_last_order) AS d FROM sales WHERE customer_id = ${idv(c.customer_id)} AND branch = ${sq(target.branch)}`)[0].d : c.last_order_date;
+        return {
+          target, cond: `customer_id = ${idv(c.customer_id)} AND branch = ${sq(target.branch)}`,
+          profile: { ...c, customer_name: target.branch, parent_name: c.customer_name, branch: target.branch, last_order_date: lo || c.last_order_date },
+          peers: `customer_id = ${idv(c.customer_id)}`, unit: 'branch', peerWord: 'סניפים אחרים של הלקוח',
+          cmpCond: `customer_id = ${idv(c.customer_id)} AND `, cmpLabel: `ממוצע ${c.customer_name}`, who: 'הסניף', badge: 'סניף'
+        };
+      }
+      const peerChain = ctx.info.hasChain !== false && realChain(c.chain) && c.chain !== c.customer_name && M.customers.filter((x) => x.chain === c.chain).length > 1;
+      return {
+        target: { kind: 'customer', id: c.customer_id }, cond: `customer_id = ${idv(c.customer_id)}`, profile: c,
+        peers: peerChain ? `chain = ${sq(c.chain)}` : '', unit: 'customer_id', peerWord: peerChain ? 'סניפים ברשת' : 'לקוחות אחרים',
+        cmpCond: peerChain ? `chain = ${sq(c.chain)} AND ` : '', cmpLabel: peerChain ? 'ממוצע הרשת' : 'ממוצע כל הלקוחות', who: 'הלקוח', badge: 'לקוח'
+      };
     }
 
-    function brief(cid) {
-      const M = ctx.meta, c = M.custById[cid];
-      if (!c) return null;
+    function whitespace(target, limit) {
+      const sc = typeof target === 'object' && target.cond ? target : scopeOf(target);
+      const w = windows();
+      const sql = `-- מוצרים שנמכרים אצל ${sc.peerWord}, אבל מעולם לא נמכרו אצל ${sc.who}\nSELECT * FROM (\n  SELECT\n    product,\n    category,\n    SUM(CASE WHEN ${sc.cond} THEN units ELSE 0 END) AS customer_units,\n    COUNT(DISTINCT ${sc.unit}) AS stores,\n    ROUND(SUM(CASE WHEN sale_month >= '${w.h6}' THEN revenue ELSE 0 END) / COUNT(DISTINCT ${sc.unit}) / 6) AS avg_monthly_rev\n  FROM sales${sc.peers ? `\n  WHERE ${sc.peers}` : ''}\n  GROUP BY product, category\n) AS t\nWHERE t.customer_units = 0 AND t.avg_monthly_rev > 0\nORDER BY t.avg_monthly_rev DESC\nLIMIT ${limit || 5}`;
+      return { sql, rows: alasql(sql), scope: sc.unit !== 'customer_id' || !!sc.peers, peerWord: sc.peerWord };
+    }
+
+    function brief(target) {
+      const M = ctx.meta;
+      const sc = scopeOf(target);
+      if (!sc) return null;
+      const c = sc.profile, cond = sc.cond;
       const t0 = (global.performance || Date).now();
       const w = windows();
       const y = +M.lastYear, lm = M.lastMonth.slice(5);
       const Q = {};
       const runQ = (k, label, sql) => { Q[k] = { label, sql, rows: alasql(sql) }; return Q[k].rows; };
-      runQ('profile', 'כרטיס לקוח', `SELECT *\nFROM customers\nWHERE customer_id = ${idv(cid)}`);
-      const k = runQ('kpi', 'מדדי ליבה (מכירות)', `SELECT\n  SUM(CASE WHEN sale_year = ${y} THEN revenue ELSE 0 END) AS ytd_revenue,\n  SUM(CASE WHEN sale_year = ${y - 1} AND sale_month <= '${y - 1}-${lm}' THEN revenue ELSE 0 END) AS ytd_prev_revenue,\n  ROUND(SUM(CASE WHEN sale_year = ${y} THEN gross_profit ELSE 0 END) * 100 / NULLIF(SUM(CASE WHEN sale_year = ${y} THEN revenue ELSE 0 END), 0), 1) AS ytd_margin_pct\nFROM sales\nWHERE customer_id = ${idv(cid)}`)[0];
-      const st = runQ('stock', 'יתרת מלאי', `SELECT\n  SUM(stock_value) AS stock_value,\n  SUM(stock_units) AS stock_units,\n  SUM(CASE WHEN days_of_cover < 7 THEN 1 ELSE 0 END) AS shortage_items\nFROM inventory\nWHERE customer_id = ${idv(cid)}`)[0];
-      const chainM = runQ('chainMargin', 'רווחיות ממוצעת ברשת', `SELECT ROUND(SUM(gross_profit) * 100 / SUM(revenue), 1) AS margin_pct\nFROM sales\nWHERE ${ctx.info.hasChain && c.chain !== 'ללא רשת' ? `chain = ${sq(c.chain)} AND ` : ''}sale_year = ${y}`)[0];
-      const trend = runQ('trend', 'מגמת רכישות חודשית (12 חודשים מול אשתקד)', `SELECT\n  sale_month,\n  SUM(revenue) AS revenue,\n  SUM(gross_profit) AS gross_profit\nFROM sales\nWHERE customer_id = ${idv(cid)}\n  AND sale_month >= '${ymAdd(M.lastMonth, -23)}'\nGROUP BY sale_month\nORDER BY sale_month`);
-      const lost = runQ('lost', 'מוצרים שירדו חד או הופסקו', `SELECT * FROM (\n  SELECT\n    product,\n    category,\n    SUM(CASE WHEN sale_month >= '${w.l3}' THEN revenue ELSE 0 END) AS rev_l3m,\n    SUM(CASE WHEN sale_month >= '${w.ly3a}' AND sale_month <= '${w.ly3b}' THEN revenue ELSE 0 END) AS rev_ly3m,\n    SUM(CASE WHEN sale_month >= '${w.l60}' THEN units ELSE 0 END) AS units_l60d\n  FROM sales\n  WHERE customer_id = ${idv(cid)}\n  GROUP BY product, category\n) AS t\nWHERE t.rev_ly3m > 0\n  AND (t.units_l60d = 0 OR t.rev_l3m < t.rev_ly3m * 0.75)\nORDER BY t.rev_ly3m DESC`);
-      const ws = whitespace(cid, 5); Q.whitespace = { label: 'White Space: נמכר ברשת, חסר אצל הלקוח', sql: ws.sql, rows: ws.rows };
-      const alerts = runQ('alerts', 'התראות מלאי אצל הלקוח', `SELECT\n  product,\n  category,\n  stock_units,\n  avg_daily_units,\n  days_of_cover,\n  stock_status\nFROM inventory\nWHERE customer_id = ${idv(cid)}\n  AND stock_status <> 'תקין'\nORDER BY days_of_cover ASC`);
-      const cats = runQ('cats', 'ביצועי קטגוריות מול אשתקד (3 חודשים)', `SELECT\n  category,\n  SUM(CASE WHEN sale_month >= '${w.l3}' THEN revenue ELSE 0 END) AS rev_l3m,\n  ROUND((SUM(CASE WHEN sale_month >= '${w.l3}' THEN revenue ELSE 0 END) / NULLIF(SUM(CASE WHEN sale_month >= '${w.ly3a}' AND sale_month <= '${w.ly3b}' THEN revenue ELSE 0 END), 0) - 1) * 100, 1) AS growth_pct\nFROM sales\nWHERE customer_id = ${idv(cid)}\nGROUP BY category\nORDER BY growth_pct DESC`);
+      if (sc.target.kind === 'chain') runQ('profile', 'הלקוחות ברשת', `SELECT *\nFROM customers\nWHERE chain = ${sq(sc.target.chain)}`);
+      else runQ('profile', 'כרטיס לקוח', `SELECT *\nFROM customers\nWHERE customer_id = ${idv(sc.target.id)}`);
+      const k = runQ('kpi', 'מדדי ליבה (מכירות)', `SELECT\n  SUM(CASE WHEN sale_year = ${y} THEN revenue ELSE 0 END) AS ytd_revenue,\n  SUM(CASE WHEN sale_year = ${y - 1} AND sale_month <= '${y - 1}-${lm}' THEN revenue ELSE 0 END) AS ytd_prev_revenue,\n  ROUND(SUM(CASE WHEN sale_year = ${y} THEN gross_profit ELSE 0 END) * 100 / NULLIF(SUM(CASE WHEN sale_year = ${y} THEN revenue ELSE 0 END), 0), 1) AS ytd_margin_pct\nFROM sales\nWHERE ${cond}`)[0];
+      const st = runQ('stock', 'יתרת מלאי', `SELECT\n  SUM(stock_value) AS stock_value,\n  SUM(stock_units) AS stock_units,\n  SUM(CASE WHEN days_of_cover < 7 THEN 1 ELSE 0 END) AS shortage_items\nFROM inventory\nWHERE ${cond}`)[0];
+      const cmpM = runQ('chainMargin', 'רווחיות להשוואה', `SELECT ROUND(SUM(gross_profit) * 100 / SUM(revenue), 1) AS margin_pct\nFROM sales\nWHERE ${sc.cmpCond}sale_year = ${y}`)[0];
+      const trend = runQ('trend', 'מגמת רכישות חודשית (12 חודשים מול אשתקד)', `SELECT\n  sale_month,\n  SUM(revenue) AS revenue,\n  SUM(gross_profit) AS gross_profit\nFROM sales\nWHERE ${cond}\n  AND sale_month >= '${ymAdd(M.lastMonth, -23)}'\nGROUP BY sale_month\nORDER BY sale_month`);
+      const lost = runQ('lost', 'מוצרים שירדו חד או הופסקו', `SELECT * FROM (\n  SELECT\n    product,\n    category,\n    SUM(CASE WHEN sale_month >= '${w.l3}' THEN revenue ELSE 0 END) AS rev_l3m,\n    SUM(CASE WHEN sale_month >= '${w.ly3a}' AND sale_month <= '${w.ly3b}' THEN revenue ELSE 0 END) AS rev_ly3m,\n    SUM(CASE WHEN sale_month >= '${w.l60}' THEN units ELSE 0 END) AS units_l60d\n  FROM sales\n  WHERE ${cond}\n  GROUP BY product, category\n) AS t\nWHERE t.rev_ly3m > 0\n  AND (t.units_l60d = 0 OR t.rev_l3m < t.rev_ly3m * 0.75)\nORDER BY t.rev_ly3m DESC`);
+      const ws = whitespace(sc, 5); Q.whitespace = { label: `White Space: נמכר אצל ${sc.peerWord}, חסר אצל ${sc.who}`, sql: ws.sql, rows: ws.rows };
+      const alerts = runQ('alerts', 'התראות מלאי', `SELECT\n  product,\n  category,\n  branch,\n  stock_units,\n  avg_daily_units,\n  days_of_cover,\n  stock_status\nFROM inventory\nWHERE ${cond}\n  AND stock_status <> 'תקין'\nORDER BY days_of_cover ASC`);
+      const cats = runQ('cats', 'ביצועי קטגוריות מול אשתקד (3 חודשים)', `SELECT\n  category,\n  SUM(CASE WHEN sale_month >= '${w.l3}' THEN revenue ELSE 0 END) AS rev_l3m,\n  ROUND((SUM(CASE WHEN sale_month >= '${w.l3}' THEN revenue ELSE 0 END) / NULLIF(SUM(CASE WHEN sale_month >= '${w.ly3a}' AND sale_month <= '${w.ly3b}' THEN revenue ELSE 0 END), 0) - 1) * 100, 1) AS growth_pct\nFROM sales\nWHERE ${cond}\nGROUP BY category\nORDER BY growth_pct DESC`);
+      // branch breakdown (chain, or a customer that has several branches)
+      let branches = [];
+      if (sc.target.kind !== 'branch') {
+        branches = runQ('branches', 'ביצועי סניפים', `SELECT\n  customer_id,\n  branch,\n  SUM(CASE WHEN sale_year = ${y} THEN revenue ELSE 0 END) AS ytd_revenue,\n  SUM(CASE WHEN sale_year = ${y - 1} AND sale_month <= '${y - 1}-${lm}' THEN revenue ELSE 0 END) AS ytd_prev_revenue,\n  SUM(CASE WHEN sale_month >= '${w.l3}' THEN revenue ELSE 0 END) AS rev_l3m,\n  SUM(CASE WHEN sale_month >= '${w.ly3a}' AND sale_month <= '${w.ly3b}' THEN revenue ELSE 0 END) AS rev_ly3m,\n  ROUND(SUM(gross_profit) * 100 / NULLIF(SUM(revenue), 0), 1) AS margin_pct\nFROM sales\nWHERE ${cond}\nGROUP BY customer_id, branch\nORDER BY ytd_revenue DESC`);
+        if (branches.length < 2) { branches = []; delete Q.branches; }
+        else {
+          const inv = alasql(`SELECT customer_id, branch, SUM(CASE WHEN days_of_cover < 7 THEN 1 ELSE 0 END) AS shortage_items FROM inventory WHERE ${cond} GROUP BY customer_id, branch`);
+          const invMap = new Map(inv.map((r) => [r.customer_id + '\u0000' + r.branch, r.shortage_items]));
+          const lastM = new Map();
+          alasql(`SELECT customer_id, branch, sale_month FROM sales WHERE ${cond} AND units > 0 GROUP BY customer_id, branch, sale_month`).forEach((r) => {
+            const key = r.customer_id + '\u0000' + r.branch;
+            if (!lastM.has(key) || r.sale_month > lastM.get(key)) lastM.set(key, r.sale_month);
+          });
+          const tot = branches.reduce((a, r) => a + (r.ytd_revenue || 0), 0) || 1;
+          const perCust = countBy(branches, 'customer_id');
+          branches.forEach((r) => {
+            r.share_pct = (r.ytd_revenue || 0) / tot * 100;
+            r.yoy = r.ytd_prev_revenue ? (r.ytd_revenue / r.ytd_prev_revenue - 1) * 100 : null;
+            r.g3 = r.rev_ly3m ? (r.rev_l3m / r.rev_ly3m - 1) * 100 : null;
+            r.last_month = lastM.get(r.customer_id + '\u0000' + r.branch) || null;
+            r.inactive = !r.last_month || r.last_month < w.l60;
+            r.shortage_items = invMap.get(r.customer_id + '\u0000' + r.branch) || 0;
+            r.open = perCust[r.customer_id] > 1 ? { kind: 'branch', id: r.customer_id, branch: r.branch } : { kind: 'customer', id: r.customer_id };
+          });
+        }
+      }
       const ms = (global.performance || Date).now() - t0;
 
       const today = ctx.info.isUser ? new Date(new Date().toISOString().slice(0, 10)) : new Date(Date.UTC(+M.snapshot.slice(0, 4), +M.snapshot.slice(5, 7) - 1, +M.snapshot.slice(8, 10) + 1));
@@ -1110,31 +1201,52 @@
 
       // ranked talking points (most urgent first)
       const tp = [];
-      if (shortages.length) tp.push({ tone: 'risk', text: `${num(shortages.length)} פריטים עם פחות מ-7 ימי מלאי, בהם ${shortages.slice(0, 2).map((r) => b(r.product)).join(' ו-')}. כדאי לסגור הזמנה דחופה כבר בפגישה.` });
-      if (abandoned.length) tp.push({ tone: 'risk', text: `${abandoned.map((r) => b(r.product)).join(', ')} ${abandoned.length > 1 ? 'לא הוזמנו' : 'לא הוזמן'} ב-60 הימים האחרונים. צריך לברר את הסיבה ולהחזיר למדף.` });
+      if (shortages.length) tp.push({ tone: 'risk', text: `${num(shortages.length)} פריטים עם פחות מ-7 ימי מלאי, בהם ${[...new Set(shortages.map((r) => r.product))].slice(0, 2).map((x) => b(x)).join(' ו-')}. כדאי לסגור הזמנה דחופה כבר בפגישה.` });
+      if (branches.length) {
+        const down = branches.filter((r) => r.g3 != null && r.g3 < -15).sort((a, z) => a.g3 - z.g3);
+        const idle = branches.filter((r) => r.inactive && r.ytd_revenue > 0);
+        if (down.length) tp.push({ tone: 'risk', text: `${num(down.length)} ${down.length > 1 ? 'סניפים בירידה חדה' : 'סניף בירידה חדה'} מול אשתקד (3 חודשים): ${down.slice(0, 3).map((r) => `${b(r.branch)} (${num(FMT.signedPct(r.g3))})`).join(', ')}.` });
+        if (idle.length) tp.push({ tone: 'risk', text: `${idle.slice(0, 3).map((r) => b(r.branch)).join(', ')} ${idle.length > 1 ? 'לא הזמינו' : 'לא הזמין'} ב-60 הימים האחרונים.` });
+        const top = branches[0];
+        tp.push({ tone: 'good', text: `הסניף המוביל: ${b(top.branch)} עם ${num(FMT.pct(top.share_pct))} מהמכירות מתחילת השנה (${num(FMT.money(top.ytd_revenue))}), מתוך ${num(branches.length)} סניפים.` });
+      }
+      if (abandoned.length) tp.push({ tone: 'risk', text: `${abandoned.slice(0, 4).map((r) => b(r.product)).join(', ')} ${abandoned.length > 1 ? 'לא הוזמנו' : 'לא הוזמן'} ב-60 הימים האחרונים. צריך לברר את הסיבה ולהחזיר למדף.` });
       if (declining.length) tp.push({ tone: 'risk', text: `${b(declining[0].product)} ירד ב-${num(FMT.pct(Math.abs((declining[0].rev_l3m / declining[0].rev_ly3m - 1) * 100)))} מול אשתקד. כדאי לבדוק אם מתחרה נכנס למבצע.` });
-      if (ws.rows.length) tp.push({ tone: 'opp', text: `${b(ws.rows[0].product)} נמכר ${ws.scope ? `ב-${num(ws.rows[0].stores)} סניפים ברשת` : `אצל ${num(ws.rows[0].stores)} לקוחות אחרים`}, ${num(FMT.money(ws.rows[0].avg_monthly_rev))} בחודש ללקוח בממוצע, ולא קיים אצל הלקוח. להציע הכנסה למדף.` });
+      if (ws.rows.length) tp.push({ tone: 'opp', text: `${b(ws.rows[0].product)} נמכר אצל ${num(ws.rows[0].stores)} ${esc(sc.peerWord)}, ${num(FMT.money(ws.rows[0].avg_monthly_rev))} בחודש בממוצע, ולא קיים אצל ${esc(sc.who)}. להציע הכנסה למדף.` });
       if (util != null && util >= 85) tp.push({ tone: 'warn', text: `ניצול מסגרת האשראי עומד על ${num(FMT.pct(util))}. כדאי לתאם תשלום לפני הזמנה גדולה.` });
-      if (daysSince != null && daysSince > 45) tp.push({ tone: 'warn', text: `הלקוח לא הזמין ${num(daysSince)} ימים (הזמנה אחרונה ב-${esc(c.last_order_date)}).` });
+      if (daysSince != null && daysSince > 45) tp.push({ tone: 'warn', text: `${esc(sc.who)} לא הזמין ${num(daysSince)} ימים (הזמנה אחרונה ב-${esc(c.last_order_date)}).` });
       if (yoy != null) tp.push({ tone: yoy >= 0 ? 'good' : 'risk', text: yoy >= 0 ? `המכירות מתחילת השנה צמחו ב-${num(FMT.pct(yoy))} מול התקופה המקבילה. זו פתיחה טובה לפגישה.` : `המכירות מתחילת השנה ירדו ב-${num(FMT.pct(Math.abs(yoy)))} מול התקופה המקבילה. צריך להבין את הסיבה ולבנות תוכנית התאוששות.` });
       if (cats[0] && cats[0].growth_pct > 0) tp.push({ tone: 'good', text: `הקטגוריה הצומחת ביותר: ${b(cats[0].category)} (${num(FMT.signedPct(cats[0].growth_pct))} ב-3 החודשים האחרונים מול אשתקד).` });
       if (excess.length) tp.push({ tone: 'warn', text: `${num(excess.length)} פריטים במלאי עודף (מעל 60 ימים). אפשר להציע מבצע שיפנה אותם מהמדף.` });
 
+      const multiBranch = new Set(alerts.map((r) => r.branch)).size > 1;
       const points = [
         ...lost.map((r) => ({ type: r.units_l60d === 0 ? 'lost' : 'decline', product: r.product, category: r.category,
           detail: r.units_l60d === 0 ? `לא הוזמן ב-60 יום (היה ${FMT.money(r.rev_ly3m)} ברבעון המקביל)` : `${FMT.signedPct((r.rev_l3m / r.rev_ly3m - 1) * 100)} מול אשתקד (3 חודשים)`,
           action: r.units_l60d === 0 ? 'לברר סיבה ולהחזיר למדף' : 'לבדוק מבצע של מתחרה; להציע מבצע נגדי' })),
         ...ws.rows.map((r) => ({ type: 'white', product: r.product, category: r.category,
-          detail: `${ws.scope ? `נמכר ב-${r.stores} סניפים ברשת` : `נמכר אצל ${r.stores} לקוחות`} · ${FMT.money(r.avg_monthly_rev)} לחודש ללקוח`, action: 'להציע הכנסה למדף במחיר השקה' })),
-        ...alerts.map((r) => ({ type: r.stock_status === 'חוסר צפוי' ? 'stock' : 'excess', product: r.product, category: r.category,
+          detail: `נמכר אצל ${r.stores} ${sc.peerWord} · ${FMT.money(r.avg_monthly_rev)} לחודש בממוצע`, action: 'להציע הכנסה למדף במחיר השקה' })),
+        ...alerts.map((r) => ({ type: r.stock_status === 'חוסר צפוי' ? 'stock' : 'excess', product: r.product + (multiBranch && r.branch ? ` · ${r.branch}` : ''), category: r.category,
           detail: `${r.days_of_cover} ימי מלאי · ${FMT.num(r.stock_units)} יח׳ במלאי`, action: r.stock_status === 'חוסר צפוי' ? 'הזמנה דחופה' : 'מבצע להורדת מלאי' }))
       ];
 
       return {
-        customer: c, kpi: { ...k, yoy, ...st, chain_margin_pct: chainM.margin_pct }, util, daysSince,
-        trend, lost, whitespace: ws.rows, alerts, cats, talking: tp.slice(0, 5), points, queries: Q, ms,
+        target: sc.target, kind: sc.target.kind, badge: sc.badge, cmpLabel: sc.cmpLabel,
+        customer: c, kpi: { ...k, yoy, ...st, chain_margin_pct: cmpM.margin_pct }, util, daysSince,
+        trend, lost, whitespace: ws.rows, alerts, cats, branches, talking: tp.slice(0, 5), points, queries: Q, ms,
         lastMonth: M.lastMonth, today: today.toISOString().slice(0, 10), info: ctx.info
       };
+    }
+
+    // chains that group several customers (so a chain-level brief makes sense)
+    function chains() {
+      const M = ctx.meta;
+      const m = countBy(M.customers.filter((c) => c.chain && c.chain !== 'ללא רשת' && c.chain !== c.customer_name), 'chain');
+      return Object.keys(m).filter((k) => m[k] > 1).sort();
+    }
+    function findChain(text) {
+      const low = ' ' + normalize(text).toLowerCase() + ' ';
+      return chains().sort((a, z) => z.length - a.length).find((ch) => ch.length >= 2 && hasTerm(low, ch.toLowerCase())) || null;
     }
 
     function findCustomer(text) {
@@ -1152,7 +1264,7 @@
         || M.customers.find((c) => c.branch && String(c.branch).length >= 3 && hasTerm(' ' + lower + ' ', String(c.branch).toLowerCase())) || null;
     }
 
-    return { brief, findCustomer, setInfo, loadMeta, ask, parse, runCustom, autoViz, setGeneric, ctx, FMT, colLabel, colKind, fmtBy };
+    return { brief, findCustomer, findChain, chains, branchesOf, setInfo, loadMeta, ask, parse, runCustom, autoViz, setGeneric, ctx, FMT, colLabel, colKind, fmtBy };
   }
 
   global.TQEngine = { create: createEngine, FMT, colLabel, colKind, fmtBy, normalize, esc };
