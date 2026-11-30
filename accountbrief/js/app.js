@@ -840,7 +840,7 @@
         W.ds = ds;
         const I0 = ds.info;
         const multi = I0.structure !== 'none';
-        const prev = ds.sales.slice(0, 6).map((r) => ({ 'קוד לקוח': r.customer_id, 'שם לקוח': r.customer_name, ...(multi ? { 'רשת': r.chain, 'סניף': r.branch } : {}), 'חודש': r.sale_month, 'מוצר': r.product, 'כמות': r.units, 'סכום': r.revenue }));
+        const prev = ds.sales.slice(0, 6).map((r) => ({ 'קוד לקוח': String(r.customer_id), 'שם לקוח': r.customer_name, ...(multi ? { 'רשת': r.chain, 'סניף': r.branch } : {}), 'חודש': r.sale_month, 'מוצר': r.product, 'כמות': r.units, 'סכום': r.revenue }));
         const hint = $('#structHint');
         if (hint) hint.innerHTML = I0.structure === 'none' ? '<span class="data-missing">לא זוהו רשתות וסניפים</span>' : `זוהו <b>${I0.chainCount}</b> רשתות עם <b>${I0.branchCount}</b> סניפים${(W.parts.sales.structure || 'auto') === 'auto' ? ` · ${esc(TQImport.STRUCTURES[I0.structure])}` : ''}`;
         if ($('#wizPreview')) TQCharts.render($('#wizPreview'), { type: 'table' }, prev, { type: 'table', compact: true });
